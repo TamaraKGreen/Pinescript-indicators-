@@ -1,223 +1,272 @@
 // This source code is subject to the terms of the Mozilla Public License 2.0 at https://mozilla.org/MPL/2.0/
 // © notprofessorgreen
 
-//@version=5
-indicator("Expected Volatility (Log-Transformed)", overlay = true, max_bars_back = 5000)
+//@version=6
+indicator("Expected Volatility (Log-Transformed)", overlay = true, max_bars_back = 5000, max_boxes_count = 500, max_labels_count = 500)
 
-// === Input Definitions ===
+// Zones: anchor = prior daily close of the chart symbol; a = V/16, b = V/√365 (V = volatility index / 100);
+// each zone k spans k·b to k·a from the anchor, in log space, for the session (default 18:00-16:00 New York).
+//
+// v2 changes
+// - Volatility source "Auto": VXN on NQ/MNQ charts, VolDex (VOLI) otherwise. On NQ the VOLI zones are reached far
+//   more often than on ES (they mean different odds); VXN puts NQ on the same footing as ES on VOLI.
+// - Uses the latest COMPLETED daily close of the volatility index at session start (no stale or future values).
+// - Live stats: every session's high/low is recorded against its zones, and the table shows how often each zone
+//   was reached - in the current volatility regime and over all sessions - from THIS chart's history.
+// - Optional: scale zones by the number of stress flags at the prior close. The scale factor is measured live from
+//   this chart's sessions (median session excursion with that many flags / median of all sessions).
+// - Session timezone is now a real timezone (America/New_York), so daylight saving is handled.
 
-// --- Session Settings ---
-var g_SESSION = "Session Settings"
-sess_Time = input("1800-1600", "Session Time")
-sess_TimeZone = input("GMT-5", "TimeZone")
-vol_symbol = input.symbol("NASDAQ:VOLI", "Volatility Index Symbol")
+// ===================================================================================================================
+// Inputs
+// ===================================================================================================================
+var g_SESSION = "========= Session Settings =========="
+sess_Time     = input.session("1800-1600", "Session Time", group = g_SESSION)
+sess_TimeZone = input.string("America/New_York", "Timezone", group = g_SESSION)
+vol_mode      = input.string("Auto (VXN for NQ, VOLI otherwise)", "Volatility index",
+     options = ["Auto (VXN for NQ, VOLI otherwise)", "Custom"], group = g_SESSION)
+vol_custom    = input.symbol("NASDAQ:VOLI", "Custom volatility index", group = g_SESSION)
+vxn_symbol    = input.symbol("CBOE:VXN", "VXN symbol (Auto, NQ charts)", group = g_SESSION)
+voli_symbol   = input.symbol("NASDAQ:VOLI", "VOLI symbol (Auto, other charts)", group = g_SESSION)
 
-// --- Shading Settings (Borderless Boxes) ---
-var g_SHADING = "Shading Settings"
-show_shading = input.bool(true, title="Show Shaded Zones", group=g_SHADING, tooltip="Toggle shaded (borderless) zones")
-shading_transparency = input.int(80, title="Shading Transparency", minval=0, maxval=100, group=g_SHADING, tooltip="Transparency for shaded zones (higher = more transparent)")
-upper_shade_color = input.color(color.new(color.purple, 0), title="Upper Zone Color", group=g_SHADING, tooltip="Base color for upper (bullish) zones")
-lower_shade_color = input.color(color.new(color.teal, 0), title="Lower Zone Color", group=g_SHADING, tooltip="Base color for lower (bearish) zones")
-show_zone_labels = input.bool(true, title="Show Zone Labels", group=g_SHADING, tooltip="Toggle labels on zones (e.g., '1.0 SD')")
+var g_SHADING = "========= Shading Settings =========="
+show_shading         = input.bool(true, title = "Show Shaded Zones", group = g_SHADING)
+shading_transparency = input.int(80, title = "Shading Transparency", minval = 0, maxval = 100, group = g_SHADING)
+upper_shade_color    = input.color(color.new(color.purple, 0), title = "Upper Zone Color", group = g_SHADING)
+lower_shade_color    = input.color(color.new(color.teal, 0), title = "Lower Zone Color", group = g_SHADING)
+show_zone_labels     = input.bool(true, title = "Show Zone Labels", group = g_SHADING)
+show_label_odds      = input.bool(true, title = "Add live hit rate to labels", group = g_SHADING)
 
-// --- Zone Level Settings ---
-var g_ZONES = "Zone Level Settings"
-show_025sd = input.bool(true, title="Show 0.25 SD Zones", group=g_ZONES)
-show_05sd = input.bool(true, title="Show 0.5 SD Zones", group=g_ZONES)
-show_1sd = input.bool(true, title="Show 1.0 SD Zones", group=g_ZONES)
-show_15sd = input.bool(true, title="Show 1.5 SD Zones", group=g_ZONES)
+var g_ZONES = "========= Zone Level Settings =========="
+show_025sd = input.bool(true, title = "Show 0.25 SD Zones", group = g_ZONES)
+show_05sd  = input.bool(true, title = "Show 0.5 SD Zones", group = g_ZONES)
+show_1sd   = input.bool(true, title = "Show 1.0 SD Zones", group = g_ZONES)
+show_15sd  = input.bool(true, title = "Show 1.5 SD Zones", group = g_ZONES)
 
-close_day = close[1]
+var g_STRESS = "========= Volatility Regime =========="
+scale_zones = input.bool(false, "Scale zones by stress flags (live factor)", group = g_STRESS)
+min_bucket  = input.int(20, "Min sessions per flag count before scaling", minval = 5, group = g_STRESS)
+stress_min  = input.int(2, "Stressed = at least this many flags", minval = 1, maxval = 6, group = g_STRESS)
+s_vix   = input.symbol("CBOE:VIX",    "VIX",   group = g_STRESS)
+s_vix3m = input.symbol("CBOE:VIX3M",  "VIX3M", group = g_STRESS)
+s_vix9d = input.symbol("CBOE:VIX9D",  "VIX9D", group = g_STRESS)
+s_vxn   = input.symbol("CBOE:VXN",    "VXN",   group = g_STRESS)
+s_voli  = input.symbol("NASDAQ:VOLI", "VolDex (VOLI)",  group = g_STRESS)
+s_sdex  = input.symbol("NASDAQ:SDEX", "SkewDex (SDEX)", group = g_STRESS)
+s_tdex  = input.symbol("NASDAQ:TDEX", "TailDex (TDEX)", group = g_STRESS)
+t_term  = input.float(1.0,  "Flag: VIX/VIX3M ≥",       step = 0.01, group = g_STRESS)
+t_near  = input.float(1.0,  "Flag: VIX9D/VIX >",       step = 0.01, group = g_STRESS)
+t_skew  = input.float(3.0,  "Flag: SkewDex/VIX <",     step = 0.05, group = g_STRESS)
+t_tail  = input.float(0.29, "Flag: TailDex/SkewDex ≥", step = 0.01, group = g_STRESS)
+t_tech  = input.float(1.37, "Flag: VXN/VIX ≥",         step = 0.01, group = g_STRESS)
+t_iv    = input.float(90,   "Flag: VolDex IV percentile ≥", group = g_STRESS)
+iv_len  = input.int(252,    "IV percentile lookback (days)", group = g_STRESS)
 
-// Request the previous day's settlement on the chart's symbol (market index)
-Index = request.security(
-     syminfo.tickerid,
-     "1D",
-     close_day,
-     gaps = barmerge.gaps_off,
-     lookahead = barmerge.lookahead_on
-     )
+var g_TABLE = "========= Stats Table =========="
+show_table = input.bool(true, "Show live hit-rate table", group = g_TABLE)
+tab_pos    = input.string("Bottom Right", "Position", options = ["Top Right", "Top Left", "Bottom Right", "Bottom Left"], group = g_TABLE)
+tab_size   = input.string("Small", "Text size", options = ["Tiny", "Small", "Normal"], group = g_TABLE)
 
-plotIndex = plot(Index,"Index",color = color.new(color.white,100))
+// ===================================================================================================================
+// Data (latest completed daily closes - nothing from the future, nothing stale)
+// ===================================================================================================================
+f_done(string sym) =>
+    [c0, tc0, c1] = request.security(sym, "D", [close, time_close, close[1]], lookahead = barmerge.lookahead_on, ignore_invalid_symbol = true)
+    time_close >= tc0 ? c0 : c1
 
-// Request the previous day's settlement on the user-selected volatility index
-VolIndex = request.security(
-     vol_symbol,
-     "1D",
-     close_day,
-     gaps = barmerge.gaps_off,
-     lookahead = barmerge.lookahead_on
-     )
+f_ivTuple(int len) =>
+    ivp = ta.percentrank(close, len)
+    [ivp, time_close, ivp[1]]
 
-plotVolIndex = plot(VolIndex,"VolIndex",color = color.new(color.white,100))
+isNQ = syminfo.root == "NQ" or syminfo.root == "MNQ"
+vol_symbol = vol_mode == "Custom" ? vol_custom : isNQ ? vxn_symbol : voli_symbol
 
-IsSessionStart(sessionTime, sessionTimeZone=syminfo.timezone) =>
-    inSess = not na(time(timeframe.period, sessionTime, sessionTimeZone))
-    inSess and not inSess[1]
+Index    = f_done(syminfo.tickerid)
+VolIndex = f_done(vol_symbol)
+plot(Index,    "Index",    color = color.new(color.white, 100), display = display.data_window)
+plot(VolIndex, "VolIndex", color = color.new(color.white, 100), display = display.data_window)
 
+vix   = f_done(s_vix)
+vix3m = f_done(s_vix3m)
+vix9d = f_done(s_vix9d)
+vxn   = f_done(s_vxn)
+sdex  = f_done(s_sdex)
+tdex  = f_done(s_tdex)
+[ivp0, ivtc, ivp1] = request.security(s_voli, "D", f_ivTuple(iv_len), lookahead = barmerge.lookahead_on, ignore_invalid_symbol = true)
+ivp = time_close >= ivtc ? ivp0 : ivp1
+
+f_flag(bool cond, float x) =>
+    na(x) ? na : cond ? 1 : 0
+flags = f_flag(vix / vix3m >= t_term, vix / vix3m) + f_flag(vix9d / vix > t_near, vix9d / vix) +
+     f_flag(sdex / vix < t_skew, sdex / vix) + f_flag(tdex / sdex >= t_tail, tdex / sdex) +
+     f_flag(vxn / vix >= t_tech, vxn / vix) + f_flag(ivp >= t_iv, ivp)
+
+// ===================================================================================================================
+// Session tracking and live history
+// ===================================================================================================================
+inSession = not na(time(timeframe.period, sess_Time, sess_TimeZone))
+sessStart = inSession and not inSession[1]
+sessEnd   = not inSession and inSession[1]
+
+var float s_anchor = na
+var float s_b      = na
+var int   s_flags  = na
+var float s_high   = na
+var float s_low    = na
+
+// history: session excursions in units of b (unscaled) and the flag count at that session's prior close (-1 = n/a)
+var array<float> h_up    = array.new<float>()
+var array<float> h_dn    = array.new<float>()
+var array<int>   h_flags = array.new<int>()
+var int firstTime = na
+
+if sessEnd and not na(s_anchor) and not na(s_b) and s_b > 0 and not na(s_high)
+    array.push(h_up, math.log(s_high / s_anchor) / s_b)
+    array.push(h_dn, math.log(s_anchor / s_low) / s_b)
+    array.push(h_flags, nz(s_flags, -1))
+    if na(firstTime)
+        firstTime := time
+
+if inSession
+    s_high := sessStart ? high : math.max(nz(s_high, high), high)
+    s_low  := sessStart ? low  : math.min(nz(s_low, low), low)
+
+f_bucket(int fl) =>
+    fl < 0 ? -1 : math.min(fl, 3)
+
+// median of the larger of up/down excursion; bucket -1 = all sessions
+f_median_mx(int bucket) =>
+    vals = array.new<float>()
+    n = array.size(h_up)
+    if n > 0
+        for i = 0 to n - 1
+            if bucket < 0 or f_bucket(array.get(h_flags, i)) == bucket
+                array.push(vals, math.max(array.get(h_up, i), array.get(h_dn, i)))
+    [array.size(vals) > 0 ? array.median(vals) : na, array.size(vals)]
+
+// live scale factor per flag count 0, 1, 2, 3+ (1.0 until a count has min_bucket sessions)
+var array<float> scale = array.from(1.0, 1.0, 1.0, 1.0)
+f_refresh_scale() =>
+    [allMed, nAll] = f_median_mx(-1)
+    for bk = 0 to 3
+        [bMed, nB] = f_median_mx(bk)
+        array.set(scale, bk, scale_zones and nB >= min_bucket and not na(allMed) and allMed > 0 ? bMed / allMed : 1.0)
+
+f_scale_of(int fl) =>
+    bk = f_bucket(fl)
+    bk < 0 ? 1.0 : array.get(scale, bk)
+
+f_regime(int fl) =>
+    fl < 0 ? -1 : fl >= stress_min ? 1 : 0
+
+// share of past sessions (regime -1 = all, 0 = calm, 1 = stressed) whose excursion reached k x b x scale
+f_hit(float k, int regime, bool up) =>
+    int hits = 0
+    int n = 0
+    sz = array.size(h_up)
+    if sz > 0
+        for i = 0 to sz - 1
+            fl = array.get(h_flags, i)
+            if regime < 0 or f_regime(fl) == regime
+                n += 1
+                x = up ? array.get(h_up, i) : array.get(h_dn, i)
+                if x >= k * f_scale_of(fl)
+                    hits += 1
+    [n > 0 ? 100.0 * hits / n : na, n]
+
+// ===================================================================================================================
+// Zones
+// ===================================================================================================================
 GetVolatility(VolatilityIndex) =>
-    a = VolatilityIndex/16/100
-    b = VolatilityIndex/math.sqrt(365)/100
-    [a,b]
+    a = VolatilityIndex / 16 / 100
+    b = VolatilityIndex / math.sqrt(365) / 100
+    [a, b]
 
 get_label_size(size_string) =>
     size_string == "Tiny" ? size.tiny : size_string == "Small" ? size.small : size_string == "Normal" ? size.normal : size.large
 
-// Modified Zones function with log transformation
-Zones(a, b, Index) =>
-    // Convert Index to log space
-    logIndex = math.log(Index)
-    
-    // In log space, use a and b as volatility measures
-    // a is used for resistance (upper moves), b for support calculations
-    logStdA = a  // Intraday volatility measure
-    logStdB = b  // Daily volatility measure
-    
-    // Upper zones (resistance) - using 'a' parameter
-    Index_ZONE1UP_Res = math.exp(logIndex + logStdA * 1.0)
-    Index_ZONE1DN_Res = math.exp(logIndex + logStdB * 1.0)
-    
-    Index_ZONE150UP_Res = math.exp(logIndex + logStdA * 1.5)
-    Index_ZONE150DN_Res = math.exp(logIndex + logStdB * 1.5)
-    
-    Index_ZONE50UP_Res = math.exp(logIndex + logStdA * 0.5)
-    Index_ZONE50DN_Res = math.exp(logIndex + logStdB * 0.5)
-    
-    Index_ZONE25UP_Res = math.exp(logIndex + logStdA * 0.25)
-    Index_ZONE25DN_Res = math.exp(logIndex + logStdB * 0.25)
-    
-    // Lower zones (support) - mirroring the upper zones
-    Index_ZONE1UP_Sup = math.exp(logIndex - logStdB * 1.0)
-    Index_ZONE1DN_Sup = math.exp(logIndex - logStdA * 1.0)
-    
-    Index_ZONE150UP_Sup = math.exp(logIndex - logStdB * 1.5)
-    Index_ZONE150DN_Sup = math.exp(logIndex - logStdA * 1.5)
-    
-    Index_ZONE50UP_Sup = math.exp(logIndex - logStdB * 0.5)
-    Index_ZONE50DN_Sup = math.exp(logIndex - logStdA * 0.5)
-    
-    Index_ZONE25UP_Sup = math.exp(logIndex - logStdB * 0.25)
-    Index_ZONE25DN_Sup = math.exp(logIndex - logStdA * 0.25)
+f_pct(x) =>
+    na(x) ? "" : "  " + str.tostring(x, "0") + "%"
 
-    if IsSessionStart(sess_Time, sess_TimeZone) and show_shading
-        close_time = time_close + 86400000
-        
-        upper_bg = color.new(upper_shade_color, shading_transparency)
-        lower_bg = color.new(lower_shade_color, shading_transparency)
-        
-        // 1.5 SD Upper
-        if show_15sd
-            Index_BOX_2TOP = box.new(
-                 left = time_close,
-                 top = Index_ZONE150UP_Res,
-                 right = close_time,
-                 bottom = Index_ZONE150DN_Res,
-                 xloc = xloc.bar_time,
-                 bgcolor = upper_bg,
-                 border_color = na,
-                 border_width = 0)
-            if show_zone_labels
-                label.new(close_time, (Index_ZONE150UP_Res + Index_ZONE150DN_Res)/2, "1.5 SD ↑", xloc = xloc.bar_time, style=label.style_label_left, color=color.new(upper_shade_color, 100), textcolor=upper_shade_color, size=get_label_size("Small"))
-        
-        // 1.5 SD Lower
-        if show_15sd
-            Index_BOX_2BTM = box.new(
-                 left = time_close,
-                 top = Index_ZONE150DN_Sup,
-                 right = close_time,
-                 bottom = Index_ZONE150UP_Sup,
-                 xloc = xloc.bar_time,
-                 bgcolor = lower_bg,
-                 border_color = na,
-                 border_width = 0)
-            if show_zone_labels
-                label.new(close_time, (Index_ZONE150DN_Sup + Index_ZONE150UP_Sup)/2, "1.5 SD ↓", xloc = xloc.bar_time, style=label.style_label_left, color=color.new(lower_shade_color, 100), textcolor=lower_shade_color, size=get_label_size("Small"))
-        
-        // 1.0 SD Upper
-        if show_1sd
-            Index_BOX_1TOP = box.new(
-                 left = time_close,
-                 top = Index_ZONE1UP_Res,
-                 right = close_time,
-                 bottom = Index_ZONE1DN_Res,
-                 xloc = xloc.bar_time,
-                 bgcolor = upper_bg,
-                 border_color = na,
-                 border_width = 0)
-            if show_zone_labels
-                label.new(close_time, (Index_ZONE1UP_Res + Index_ZONE1DN_Res)/2, "1.0 SD ↑", xloc = xloc.bar_time, style=label.style_label_left, color=color.new(upper_shade_color, 100), textcolor=upper_shade_color, size=get_label_size("Small"))
-        
-        // 1.0 SD Lower
-        if show_1sd
-            Index_BOX_1BTM = box.new(
-                 left = time_close,
-                 top = Index_ZONE1DN_Sup,
-                 right = close_time,
-                 bottom = Index_ZONE1UP_Sup,
-                 xloc = xloc.bar_time,
-                 bgcolor = lower_bg,
-                 border_color = na,
-                 border_width = 0)
-            if show_zone_labels
-                label.new(close_time, (Index_ZONE1DN_Sup + Index_ZONE1UP_Sup)/2, "1.0 SD ↓", xloc = xloc.bar_time, style=label.style_label_left, color=color.new(lower_shade_color, 100), textcolor=lower_shade_color, size=get_label_size("Small"))
-        
-        // 0.5 SD Upper
-        if show_05sd
-            Index_BOX_3TOP = box.new(
-                 left = time_close,
-                 top = Index_ZONE50UP_Res,
-                 right = close_time,
-                 bottom = Index_ZONE50DN_Res,
-                 xloc = xloc.bar_time,
-                 bgcolor = upper_bg,
-                 border_color = na,
-                 border_width = 0)
-            if show_zone_labels
-                label.new(close_time, (Index_ZONE50UP_Res + Index_ZONE50DN_Res)/2, "0.5 SD ↑", xloc = xloc.bar_time, style=label.style_label_left, color=color.new(upper_shade_color, 100), textcolor=upper_shade_color, size=get_label_size("Small"))
-        
-        // 0.5 SD Lower
-        if show_05sd
-            Index_BOX_3BTM = box.new(
-                 left = time_close,
-                 top = Index_ZONE50DN_Sup,
-                 right = close_time,
-                 bottom = Index_ZONE50UP_Sup,
-                 xloc = xloc.bar_time,
-                 bgcolor = lower_bg,
-                 border_color = na,
-                 border_width = 0)
-            if show_zone_labels
-                label.new(close_time, (Index_ZONE50DN_Sup + Index_ZONE50UP_Sup)/2, "0.5 SD ↓", xloc = xloc.bar_time, style=label.style_label_left, color=color.new(lower_shade_color, 100), textcolor=lower_shade_color, size=get_label_size("Small"))
-        
-        // 0.25 SD Upper
-        if show_025sd
-            Index_BOX_4TOP = box.new(
-                 left = time_close,
-                 top = Index_ZONE25UP_Res,
-                 right = close_time,
-                 bottom = Index_ZONE25DN_Res,
-                 xloc = xloc.bar_time,
-                 bgcolor = upper_bg,
-                 border_color = na,
-                 border_width = 0)
-            if show_zone_labels
-                label.new(close_time, (Index_ZONE25UP_Res + Index_ZONE25DN_Res)/2, "0.25 SD ↑", xloc = xloc.bar_time, style=label.style_label_left, color=color.new(upper_shade_color, 100), textcolor=upper_shade_color, size=get_label_size("Small"))
-        
-        // 0.25 SD Lower
-        if show_025sd
-            Index_BOX_4BTM = box.new(
-                 left = time_close,
-                 top = Index_ZONE25DN_Sup,
-                 right = close_time,
-                 bottom = Index_ZONE25UP_Sup,
-                 xloc = xloc.bar_time,
-                 bgcolor = lower_bg,
-                 border_color = na,
-                 border_width = 0)
-            if show_zone_labels
-                label.new(close_time, (Index_ZONE25DN_Sup + Index_ZONE25UP_Sup)/2, "0.25 SD ↓", xloc = xloc.bar_time, style=label.style_label_left, color=color.new(lower_shade_color, 100), textcolor=lower_shade_color, size=get_label_size("Small"))
-    
-    [a,b,Index]
+curFlags  = na(flags) ? -1 : flags
+curRegime = f_regime(curFlags)
+[a0, b0]  = GetVolatility(VolIndex)
 
-[a,b] = GetVolatility(VolIndex)
-Zones(a,b, Index)
+f_zone(float k, float a, float b, float anchor, int t0, int t1, string name, bool show) =>
+    if show
+        logI = math.log(anchor)
+        upTop = math.exp(logI + a * k)
+        upBot = math.exp(logI + b * k)
+        dnTop = math.exp(logI - b * k)
+        dnBot = math.exp(logI - a * k)
+        box.new(t0, upTop, t1, upBot, xloc = xloc.bar_time, bgcolor = color.new(upper_shade_color, shading_transparency), border_color = na, border_width = 0)
+        box.new(t0, dnTop, t1, dnBot, xloc = xloc.bar_time, bgcolor = color.new(lower_shade_color, shading_transparency), border_color = na, border_width = 0)
+        if show_zone_labels
+            [hu, nu] = f_hit(k, curRegime, true)
+            [hd, nd] = f_hit(k, curRegime, false)
+            label.new(t1, (upTop + upBot) / 2, name + " ↑" + (show_label_odds ? f_pct(hu) : ""), xloc = xloc.bar_time,
+                 style = label.style_label_left, color = color.new(upper_shade_color, 100), textcolor = upper_shade_color, size = get_label_size("Small"))
+            label.new(t1, (dnTop + dnBot) / 2, name + " ↓" + (show_label_odds ? f_pct(hd) : ""), xloc = xloc.bar_time,
+                 style = label.style_label_left, color = color.new(lower_shade_color, 100), textcolor = lower_shade_color, size = get_label_size("Small"))
+
+var float cur_m = 1.0
+if sessStart
+    s_anchor := na   // a session without data is not recorded
+if sessStart and not na(Index) and not na(VolIndex)
+    f_refresh_scale()
+    cur_m    := f_scale_of(curFlags)
+    s_anchor := Index
+    s_b      := b0
+    s_flags  := curFlags
+    if show_shading
+        t0 = time
+        t1 = time + 22 * 60 * 60 * 1000
+        a = a0 * cur_m
+        b = b0 * cur_m
+        f_zone(1.5,  a, b, Index, t0, t1, "1.5 SD",  show_15sd)
+        f_zone(1.0,  a, b, Index, t0, t1, "1.0 SD",  show_1sd)
+        f_zone(0.5,  a, b, Index, t0, t1, "0.5 SD",  show_05sd)
+        f_zone(0.25, a, b, Index, t0, t1, "0.25 SD", show_025sd)
+
+// ===================================================================================================================
+// Live hit-rate table
+// ===================================================================================================================
+var table tbl = table.new(tab_pos == "Top Left" ? position.top_left : tab_pos == "Top Right" ? position.top_right :
+     tab_pos == "Bottom Left" ? position.bottom_left : position.bottom_right, 5, 9, border_width = 1)
+
+if barstate.islast and show_table
+    ts  = tab_size == "Tiny" ? size.tiny : tab_size == "Normal" ? size.normal : size.small
+    bg  = #2a2e39
+    dim = #9c9c9c
+    regName = curRegime == 1 ? "STRESSED" : curRegime == 0 ? "CALM" : "n/a"
+    regCol  = curRegime == 1 ? #f23645 : curRegime == 0 ? #089981 : bg
+    srcName = str.replace_all(vol_symbol, "CBOE:", "")
+    table.merge_cells(tbl, 0, 0, 4, 0)
+    table.cell(tbl, 0, 0, "EXPECTED VOLATILITY · " + str.replace_all(srcName, "NASDAQ:", "") + " · " + syminfo.ticker,
+         text_color = #f7a21b, bgcolor = bg, text_size = ts)
+    table.merge_cells(tbl, 0, 1, 4, 1)
+    table.cell(tbl, 0, 1, "Flags at prior close: " + (curFlags < 0 ? "n/a" : str.tostring(curFlags) + "/6") + "  ·  " + regName +
+         "  ·  zone scale ×" + str.tostring(cur_m, "0.00"), text_color = color.white, bgcolor = regCol, text_size = ts)
+    [h0, nReg] = f_hit(1.0, curRegime, true)
+    [h1, nAll] = f_hit(1.0, -1, true)
+    hdr = array.from("Zone reached", "↑ " + regName, "↓ " + regName, "↑ all", "↓ all")
+    for c = 0 to 4
+        table.cell(tbl, c, 2, array.get(hdr, c), text_color = dim, bgcolor = bg, text_size = ts)
+    ks = array.from(0.25, 0.5, 1.0, 1.5)
+    for r = 0 to 3
+        k = array.get(ks, r)
+        [ru, n1] = f_hit(k, curRegime, true)
+        [rd, n2] = f_hit(k, curRegime, false)
+        [au, n3] = f_hit(k, -1, true)
+        [ad, n4] = f_hit(k, -1, false)
+        table.cell(tbl, 0, r + 3, str.tostring(k) + " SD", text_color = color.white, bgcolor = bg, text_size = ts)
+        table.cell(tbl, 1, r + 3, na(ru) ? "—" : str.tostring(ru, "0") + "%", text_color = color.white, bgcolor = bg, text_size = ts)
+        table.cell(tbl, 2, r + 3, na(rd) ? "—" : str.tostring(rd, "0") + "%", text_color = color.white, bgcolor = bg, text_size = ts)
+        table.cell(tbl, 3, r + 3, na(au) ? "—" : str.tostring(au, "0") + "%", text_color = dim, bgcolor = bg, text_size = ts)
+        table.cell(tbl, 4, r + 3, na(ad) ? "—" : str.tostring(ad, "0") + "%", text_color = dim, bgcolor = bg, text_size = ts)
+    table.merge_cells(tbl, 0, 7, 4, 7)
+    table.cell(tbl, 0, 7, "Sessions: " + str.tostring(nReg) + " " + regName + " / " + str.tostring(nAll) + " all  ·  since " +
+         (na(firstTime) ? "—" : str.format_time(firstTime, "yyyy-MM-dd", sess_TimeZone)), text_color = dim, bgcolor = bg, text_size = ts)
+    table.merge_cells(tbl, 0, 8, 4, 8)
+    table.cell(tbl, 0, 8, "Reached = session traded to the zone's inner edge. From this chart's loaded history.",
+         text_color = dim, bgcolor = bg, text_size = size.tiny)

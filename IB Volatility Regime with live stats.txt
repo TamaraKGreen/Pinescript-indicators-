@@ -1,0 +1,461 @@
+// This source code is subject to the terms of the Mozilla Public License 2.0 at https://mozilla.org/MPL/2.0/
+// © notprofessorgreen
+
+//@version=6
+indicator("IB Volatility Regime (live stats)", shorttitle = "IB Vol Regime", overlay = true, max_bars_back = 5000,
+     max_lines_count = 500, max_labels_count = 500, max_boxes_count = 200)
+
+// Initial balance (default 09:30-10:30 New York) read through the volatility regime.
+// All odds are computed live from THIS chart's history - nothing is hard-coded:
+// - Regime: number of stress flags at the prior completed daily close (VIX/VIX3M, VIX9D/VIX, SkewDex/VIX,
+//   TailDex/SkewDex, VXN/VIX, VolDex IV percentile), pulled with request.security().
+// - IB size in implied one-day moves: IB range / RTH open / (vol index / √252), vol index = VXN on NQ by default.
+//   Small / medium / large = terciles of this chart's past IB sizes (or fixed cut-offs).
+// - Each finished session is recorded; today's odds come from past sessions with the same regime and IB size.
+// - Extension levels at k × IB beyond the IB high/low, labelled with the share of matching sessions that reached
+//   them - as the first-broken side or the second side.
+// Sample size = the history loaded on your chart; the table shows n and the start date.
+// Use it on an intraday futures chart with extended hours (e.g. NQ1! 1-5 min): sessions are closed out by the first
+// bar after the regular session.
+
+// ===================================================================================================================
+// Inputs
+// ===================================================================================================================
+var g_SESS = "========= Sessions =========="
+tz       = input.string("America/New_York", "Timezone", group = g_SESS)
+rth_sess = input.session("0930-1600", "Regular session", group = g_SESS)
+ib_sess  = input.session("0930-1030", "Initial balance", group = g_SESS)
+
+var g_VOL = "========= Volatility =========="
+vol_mode   = input.string("Auto (VXN for NQ, VIX otherwise)", "Implied-move index",
+     options = ["Auto (VXN for NQ, VIX otherwise)", "Custom"], group = g_VOL)
+vol_custom = input.symbol("CBOE:VXN", "Custom index", group = g_VOL)
+stress_min = input.int(2, "Stressed = at least this many flags", minval = 1, maxval = 6, group = g_VOL)
+s_vix   = input.symbol("CBOE:VIX",    "VIX",   group = g_VOL)
+s_vix3m = input.symbol("CBOE:VIX3M",  "VIX3M", group = g_VOL)
+s_vix9d = input.symbol("CBOE:VIX9D",  "VIX9D", group = g_VOL)
+s_vxn   = input.symbol("CBOE:VXN",    "VXN",   group = g_VOL)
+s_voli  = input.symbol("NASDAQ:VOLI", "VolDex (VOLI)",  group = g_VOL)
+s_sdex  = input.symbol("NASDAQ:SDEX", "SkewDex (SDEX)", group = g_VOL)
+s_tdex  = input.symbol("NASDAQ:TDEX", "TailDex (TDEX)", group = g_VOL)
+t_term  = input.float(1.0,  "Flag: VIX/VIX3M ≥",       step = 0.01, group = g_VOL)
+t_near  = input.float(1.0,  "Flag: VIX9D/VIX >",       step = 0.01, group = g_VOL)
+t_skew  = input.float(3.0,  "Flag: SkewDex/VIX <",     step = 0.05, group = g_VOL)
+t_tail  = input.float(0.29, "Flag: TailDex/SkewDex ≥", step = 0.01, group = g_VOL)
+t_tech  = input.float(1.37, "Flag: VXN/VIX ≥",         step = 0.01, group = g_VOL)
+t_iv    = input.float(90,   "Flag: VolDex IV percentile ≥", group = g_VOL)
+iv_len  = input.int(252,    "IV percentile lookback (days)", group = g_VOL)
+
+var g_MATCH = "========= Matching =========="
+size_mode  = input.string("Live terciles", "IB size buckets", options = ["Live terciles", "Fixed"], group = g_MATCH)
+fix_small  = input.float(0.45, "Fixed: small below (× implied move)", step = 0.01, group = g_MATCH)
+fix_large  = input.float(0.62, "Fixed: large above (× implied move)", step = 0.01, group = g_MATCH)
+match_reg  = input.bool(true, "Match regime (calm / stressed)", group = g_MATCH)
+match_size = input.bool(true, "Match IB size bucket", group = g_MATCH)
+min_n      = input.int(30, "Min matching sessions (else widen the match)", minval = 5, group = g_MATCH)
+
+var g_DRAW = "========= Levels =========="
+k1 = input.float(0.5, "Extension 1 (× IB)", step = 0.25, group = g_DRAW)
+k2 = input.float(1.0, "Extension 2 (× IB)", step = 0.25, group = g_DRAW)
+k3 = input.float(1.5, "Extension 3 (× IB)", step = 0.25, group = g_DRAW)
+k4 = input.float(2.0, "Extension 4 (× IB)", step = 0.25, group = g_DRAW)
+keep_days = input.int(5, "Keep drawings for the last N sessions", minval = 1, maxval = 40, group = g_DRAW)
+c_ib   = input.color(color.new(#9c9c9c, 0), "IB high / low", group = g_DRAW)
+c_up   = input.color(color.new(#338ced, 0), "Upper extensions", group = g_DRAW)
+c_dn   = input.color(color.new(#e76624, 0), "Lower extensions", group = g_DRAW)
+ib_fill = input.color(color.new(#9c9c9c, 90), "IB fill", group = g_DRAW)
+
+var g_TAB = "========= Table =========="
+show_table = input.bool(true, "Show table", group = g_TAB)
+tab_pos    = input.string("Top Right", "Position", options = ["Top Right", "Top Left", "Bottom Right", "Bottom Left"], group = g_TAB)
+tab_size   = input.string("Small", "Text size", options = ["Tiny", "Small", "Normal"], group = g_TAB)
+
+// ===================================================================================================================
+// Daily data (latest completed close as of each bar)
+// ===================================================================================================================
+f_done(string sym) =>
+    [c0, tc0, c1] = request.security(sym, "D", [close, time_close, close[1]], lookahead = barmerge.lookahead_on, ignore_invalid_symbol = true)
+    time_close >= tc0 ? c0 : c1
+
+f_ivTuple(int len) =>
+    ivp = ta.percentrank(close, len)
+    [ivp, time_close, ivp[1]]
+
+isNQ = syminfo.root == "NQ" or syminfo.root == "MNQ"
+vol_symbol = vol_mode == "Custom" ? vol_custom : isNQ ? s_vxn : s_vix
+
+volIdx = f_done(vol_symbol)
+vix    = f_done(s_vix)
+vix3m  = f_done(s_vix3m)
+vix9d  = f_done(s_vix9d)
+vxn    = f_done(s_vxn)
+sdex   = f_done(s_sdex)
+tdex   = f_done(s_tdex)
+[ivp0, ivtc, ivp1] = request.security(s_voli, "D", f_ivTuple(iv_len), lookahead = barmerge.lookahead_on, ignore_invalid_symbol = true)
+ivp = time_close >= ivtc ? ivp0 : ivp1
+
+f_flag(bool cond, float x) =>
+    na(x) ? na : cond ? 1 : 0
+flags = f_flag(vix / vix3m >= t_term, vix / vix3m) + f_flag(vix9d / vix > t_near, vix9d / vix) +
+     f_flag(sdex / vix < t_skew, sdex / vix) + f_flag(tdex / sdex >= t_tail, tdex / sdex) +
+     f_flag(vxn / vix >= t_tech, vxn / vix) + f_flag(ivp >= t_iv, ivp)
+
+// ===================================================================================================================
+// Session state
+// ===================================================================================================================
+inRTH    = not na(time(timeframe.period, rth_sess, tz))
+inIB     = not na(time(timeframe.period, ib_sess, tz))
+rthStart = inRTH and not inRTH[1]
+rthEnd   = not inRTH and inRTH[1]
+ibEnd    = inRTH and not inIB and inIB[1]
+
+f_hhmm(string s, int pos) =>
+    int(str.tonumber(str.substring(s, pos, pos + 2))) * 60 + int(str.tonumber(str.substring(s, pos + 2, pos + 4)))
+rthMinutes = f_hhmm(rth_sess, 5) - f_hhmm(rth_sess, 0)
+
+var float s_open  = na
+var float s_ibH   = na
+var float s_ibL   = na
+var float s_ibC   = na
+var float s_sig   = na    // 1-day implied move (fraction) at the open
+var int   s_flags = -1
+var bool  s_ibDone = false
+var int   s_first = 0     // 1 up first, -1 down first, 2 both on the same bar, 0 none yet
+var int   s_firstMin = na
+var float s_postH = na
+var float s_postL = na
+var int   s_t0 = na
+var float s_lastClose = na
+var bool  s_valid = false
+
+// history (one entry per finished session)
+var array<float> h_sig   = array.new<float>()   // IB size, × implied move
+var array<int>   h_flags = array.new<int>()
+var array<int>   h_first = array.new<int>()
+var array<float> h_extF  = array.new<float>()   // furthest move beyond the first-broken side, × IB
+var array<float> h_extS  = array.new<float>()   // furthest move beyond the other side, × IB
+var array<int>   h_close = array.new<int>()     // 1 above IB high, 0 inside, -1 below IB low
+var array<int>   h_ibDir = array.new<int>()     // sign of IB close vs RTH open
+var int firstTime = na
+
+// finish the previous session
+if rthEnd and s_valid and s_ibDone
+    rng   = s_ibH - s_ibL
+    extUp = na(s_postH) ? 0.0 : math.max(s_postH - s_ibH, 0) / rng
+    extDn = na(s_postL) ? 0.0 : math.max(s_ibL - s_postL, 0) / rng
+    array.push(h_sig,   rng / s_open / s_sig)
+    array.push(h_flags, s_flags)
+    array.push(h_first, s_first)
+    array.push(h_extF,  s_first == 1 ? extUp : s_first == -1 ? extDn : na)
+    array.push(h_extS,  s_first == 1 ? extDn : s_first == -1 ? extUp : na)
+    array.push(h_close, s_lastClose > s_ibH ? 1 : s_lastClose < s_ibL ? -1 : 0)
+    array.push(h_ibDir, s_ibC > s_open ? 1 : s_ibC < s_open ? -1 : 0)
+    if na(firstTime)
+        firstTime := time
+
+if rthStart
+    s_open := open
+    s_ibH := high
+    s_ibL := low
+    s_ibC := close
+    s_sig := volIdx / 100 / math.sqrt(252)
+    s_flags := na(flags) ? -1 : flags
+    s_ibDone := false
+    s_first := 0
+    s_firstMin := na
+    s_postH := na
+    s_postL := na
+    s_t0 := time
+    s_valid := not na(s_sig) and s_sig > 0
+else if inIB and inRTH
+    s_ibH := math.max(s_ibH, high)
+    s_ibL := math.min(s_ibL, low)
+    s_ibC := close
+
+if inRTH
+    s_lastClose := close
+
+// ===================================================================================================================
+// Matching and stats
+// ===================================================================================================================
+f_regime(int fl) =>
+    fl < 0 ? -1 : fl >= stress_min ? 1 : 0
+
+// IB size bucket: 0 small, 1 medium, 2 large
+var float cut1 = na
+var float cut2 = na
+f_cuts() =>
+    float c1 = fix_small
+    float c2 = fix_large
+    if size_mode == "Live terciles" and array.size(h_sig) >= 3
+        c1 := array.percentile_linear_interpolation(h_sig, 100.0 / 3)
+        c2 := array.percentile_linear_interpolation(h_sig, 200.0 / 3)
+    [c1, c2]
+f_bucket(float x) =>
+    na(x) ? -1 : x < cut1 ? 0 : x > cut2 ? 2 : 1
+
+f_match(int i, int reg, int bk, bool useReg, bool useSize) =>
+    okReg  = not useReg or f_regime(array.get(h_flags, i)) == reg
+    okSize = not useSize or f_bucket(array.get(h_sig, i)) == bk
+    okReg and okSize
+
+f_count(int reg, int bk, bool useReg, bool useSize) =>
+    int n = 0
+    sz = array.size(h_sig)
+    if sz > 0
+        for i = 0 to sz - 1
+            if f_match(i, reg, bk, useReg, useSize)
+                n += 1
+    n
+
+f_pc(int a, int b) =>
+    b > 0 ? 100.0 * a / b : na
+
+// stats of the matched sessions, as an array:
+// 0 n, 1 any break %, 2 both sides %, 3 first break with IB direction %, 4 close inside IB %, 5 first break held %,
+// 6 median extension of the first break (× IB), 7-10 first side reached k1..k4 %, 11-14 second side reached k1..k4 %
+f_stats(int reg, int bk, bool useReg, bool useSize) =>
+    int n = 0
+    int nAny = 0
+    int nBoth = 0
+    int nFb = 0
+    int nDir = 0
+    int nDirOk = 0
+    int nIn = 0
+    int nHeld = 0
+    array<float> ext = array.new<float>()
+    array<int> fc = array.new<int>(4, 0)
+    array<int> sc = array.new<int>(4, 0)
+    array<float> ks = array.from(k1, k2, k3, k4)
+    sz = array.size(h_sig)
+    if sz > 0
+        for i = 0 to sz - 1
+            if f_match(i, reg, bk, useReg, useSize)
+                n += 1
+                fs = array.get(h_first, i)
+                eF = array.get(h_extF, i)
+                eS = array.get(h_extS, i)
+                cl = array.get(h_close, i)
+                if fs != 0
+                    nAny += 1
+                if cl == 0
+                    nIn += 1
+                if fs == 2 or (not na(eS) and eS > 0)
+                    nBoth += 1
+                if fs == 1 or fs == -1
+                    nFb += 1
+                    array.push(ext, eF)
+                    if (fs == 1 and cl == 1) or (fs == -1 and cl == -1)
+                        nHeld += 1
+                    d = array.get(h_ibDir, i)
+                    if d != 0
+                        nDir += 1
+                        if d == fs
+                            nDirOk += 1
+                    for j = 0 to 3
+                        kk = array.get(ks, j)
+                        if eF >= kk
+                            array.set(fc, j, array.get(fc, j) + 1)
+                        if eS >= kk
+                            array.set(sc, j, array.get(sc, j) + 1)
+    out = array.new<float>(15, na)
+    array.set(out, 0, n)
+    array.set(out, 1, f_pc(nAny, n))
+    array.set(out, 2, f_pc(nBoth, n))
+    array.set(out, 3, f_pc(nDirOk, nDir))
+    array.set(out, 4, f_pc(nIn, n))
+    array.set(out, 5, f_pc(nHeld, nFb))
+    array.set(out, 6, array.size(ext) > 0 ? array.median(ext) : na)
+    for j = 0 to 3
+        array.set(out, 7 + j, f_pc(array.get(fc, j), nFb))
+        array.set(out, 11 + j, f_pc(array.get(sc, j), nFb))
+    out
+
+// ===================================================================================================================
+// 10:30 - classify the IB, pick the matching sessions, draw levels
+// ===================================================================================================================
+var array<float> st = array.new<float>(15, na)
+var string matchTxt = ""
+var float cur_size = na
+var int   cur_bucket = -1
+var int   cur_reg = -1
+
+// today's drawings
+var array<line>  lnUp = array.new<line>()
+var array<line>  lnDn = array.new<line>()
+var array<label> lbUp = array.new<label>()
+var array<label> lbDn = array.new<label>()
+var array<bool>  hitUp = array.new<bool>()
+var array<bool>  hitDn = array.new<bool>()
+// all drawings, for cleanup
+var array<line>  allLines = array.new<line>()
+var array<label> allLabels = array.new<label>()
+var array<box>   allBoxes = array.new<box>()
+
+f_pct(float x) =>
+    na(x) ? "—" : str.tostring(x, "0") + "%"
+
+f_lblText(int j, bool upper) =>
+    kk = array.get(array.from(k1, k2, k3, k4), j)
+    firstPct  = array.get(st, 7 + j)
+    secondPct = array.get(st, 11 + j)
+    hit = upper ? array.get(hitUp, j) : array.get(hitDn, j)
+    string body = ""
+    if s_first == 0
+        body := "1st " + f_pct(firstPct) + " · 2nd " + f_pct(secondPct)
+    else if s_first == 2
+        body := f_pct(secondPct) + " (2nd)"
+    else
+        isFirstSide = (upper and s_first == 1) or (not upper and s_first == -1)
+        body := isFirstSide ? f_pct(firstPct) : f_pct(secondPct) + " (2nd)"
+    (hit ? "✓ " : "") + str.tostring(kk) + "×  " + body
+
+f_refreshLabels() =>
+    if array.size(lbUp) == 4 and array.size(lbDn) == 4
+        for j = 0 to 3
+            label.set_text(array.get(lbUp, j), f_lblText(j, true))
+            label.set_text(array.get(lbDn, j), f_lblText(j, false))
+
+f_cleanup() =>
+    perDay = 10
+    while array.size(allLines) > keep_days * perDay
+        line.delete(array.shift(allLines))
+    while array.size(allLabels) > keep_days * 8
+        label.delete(array.shift(allLabels))
+    while array.size(allBoxes) > keep_days
+        box.delete(array.shift(allBoxes))
+
+if ibEnd and s_valid
+    s_ibDone := true
+    [c1, c2] = f_cuts()
+    cut1 := c1
+    cut2 := c2
+    cur_size := (s_ibH - s_ibL) / s_open / s_sig
+    cur_bucket := f_bucket(cur_size)
+    cur_reg := f_regime(s_flags)
+    useReg = match_reg and cur_reg >= 0
+    nBoth  = f_count(cur_reg, cur_bucket, useReg, match_size)
+    nSize  = f_count(cur_reg, cur_bucket, false, match_size)
+    nReg   = f_count(cur_reg, cur_bucket, useReg, false)
+    if nBoth >= min_n
+        st := f_stats(cur_reg, cur_bucket, useReg, match_size)
+        matchTxt := (useReg ? "regime" : "") + (useReg and match_size ? " + " : "") + (match_size ? "IB size" : "")
+    else if nSize >= min_n and match_size
+        st := f_stats(cur_reg, cur_bucket, false, true)
+        matchTxt := "IB size only (regime match < " + str.tostring(min_n) + ")"
+    else if nReg >= min_n and useReg
+        st := f_stats(cur_reg, cur_bucket, true, false)
+        matchTxt := "regime only (size match < " + str.tostring(min_n) + ")"
+    else
+        st := f_stats(cur_reg, cur_bucket, false, false)
+        matchTxt := "all sessions (matches < " + str.tostring(min_n) + ")"
+    if matchTxt == ""
+        matchTxt := "all sessions"
+
+    // drawings
+    t1 = s_t0 + rthMinutes * 60 * 1000
+    rng = s_ibH - s_ibL
+    array.push(allBoxes, box.new(s_t0, s_ibH, t1, s_ibL, xloc = xloc.bar_time, bgcolor = ib_fill, border_color = na))
+    array.push(allLines, line.new(s_t0, s_ibH, t1, s_ibH, xloc = xloc.bar_time, color = c_ib, width = 2))
+    array.push(allLines, line.new(s_t0, s_ibL, t1, s_ibL, xloc = xloc.bar_time, color = c_ib, width = 2))
+    array.clear(lnUp)
+    array.clear(lnDn)
+    array.clear(lbUp)
+    array.clear(lbDn)
+    array.clear(hitUp)
+    array.clear(hitDn)
+    ks = array.from(k1, k2, k3, k4)
+    for j = 0 to 3
+        kk = array.get(ks, j)
+        pu = s_ibH + kk * rng
+        pd = s_ibL - kk * rng
+        lu = line.new(time, pu, t1, pu, xloc = xloc.bar_time, color = c_up, style = line.style_dashed)
+        ld = line.new(time, pd, t1, pd, xloc = xloc.bar_time, color = c_dn, style = line.style_dashed)
+        array.push(lnUp, lu)
+        array.push(lnDn, ld)
+        array.push(allLines, lu)
+        array.push(allLines, ld)
+        array.push(hitUp, false)
+        array.push(hitDn, false)
+        bu = label.new(t1, pu, "", xloc = xloc.bar_time, style = label.style_label_left, color = color.new(c_up, 100), textcolor = c_up, size = size.small)
+        bd = label.new(t1, pd, "", xloc = xloc.bar_time, style = label.style_label_left, color = color.new(c_dn, 100), textcolor = c_dn, size = size.small)
+        array.push(lbUp, bu)
+        array.push(lbDn, bd)
+        array.push(allLabels, bu)
+        array.push(allLabels, bd)
+    f_refreshLabels()
+    f_cleanup()
+
+// ===================================================================================================================
+// After the IB: breaks, extensions, touched levels
+// ===================================================================================================================
+if inRTH and s_ibDone and s_valid
+    s_postH := na(s_postH) ? high : math.max(s_postH, high)
+    s_postL := na(s_postL) ? low : math.min(s_postL, low)
+    bool changed = false
+    if s_first == 0
+        up = high > s_ibH
+        dn = low < s_ibL
+        if up or dn
+            s_first := up and dn ? 2 : up ? 1 : -1
+            s_firstMin := int((time - s_t0) / 60000) - 60
+            changed := true
+    if array.size(lnUp) == 4
+        rng = s_ibH - s_ibL
+        ks = array.from(k1, k2, k3, k4)
+        for j = 0 to 3
+            kk = array.get(ks, j)
+            if not array.get(hitUp, j) and high >= s_ibH + kk * rng
+                array.set(hitUp, j, true)
+                line.set_style(array.get(lnUp, j), line.style_solid)
+                changed := true
+            if not array.get(hitDn, j) and low <= s_ibL - kk * rng
+                array.set(hitDn, j, true)
+                line.set_style(array.get(lnDn, j), line.style_solid)
+                changed := true
+    if changed
+        f_refreshLabels()
+
+// ===================================================================================================================
+// Table
+// ===================================================================================================================
+var table tbl = table.new(tab_pos == "Top Left" ? position.top_left : tab_pos == "Bottom Right" ? position.bottom_right :
+     tab_pos == "Bottom Left" ? position.bottom_left : position.top_right, 2, 18, border_width = 1)
+
+f_cell(int r, string a, string b, color bcol) =>
+    ts = tab_size == "Tiny" ? size.tiny : tab_size == "Normal" ? size.normal : size.small
+    table.cell(tbl, 0, r, a, text_color = #d1d4dc, bgcolor = #2a2e39, text_size = ts, text_halign = text.align_left)
+    table.cell(tbl, 1, r, b, text_color = color.white, bgcolor = bcol, text_size = ts)
+
+if barstate.islast and show_table
+    bg = #2a2e39
+    ts = tab_size == "Tiny" ? size.tiny : tab_size == "Normal" ? size.normal : size.small
+    table.merge_cells(tbl, 0, 0, 1, 0)
+    table.cell(tbl, 0, 0, "IB × VOLATILITY · " + syminfo.ticker, text_color = #f7a21b, bgcolor = bg, text_size = ts)
+    regTxt = s_flags < 0 ? "n/a" : str.tostring(s_flags) + "/6 · " + (s_flags >= stress_min ? "STRESSED" : "CALM")
+    f_cell(1, "Flags at prior close", regTxt, s_flags >= stress_min ? #f23645 : s_flags >= 0 ? #089981 : bg)
+    f_cell(2, "Implied 1-day move", na(s_sig) ? "—" : str.tostring(s_sig * 100, "0.00") + "%  (" +
+         str.replace_all(str.replace_all(vol_symbol, "CBOE:", ""), "NASDAQ:", "") + ")", bg)
+    if s_ibDone
+        szName = cur_bucket == 0 ? "SMALL" : cur_bucket == 2 ? "LARGE" : cur_bucket == 1 ? "MEDIUM" : "—"
+        f_cell(3, "IB size", str.tostring(s_ibH - s_ibL, format.mintick) + " pts · " + str.tostring(cur_size, "0.00") + "× · " + szName, bg)
+        f_cell(4, "Size cut-offs", str.tostring(cut1, "0.00") + "× / " + str.tostring(cut2, "0.00") + "×" +
+             (size_mode == "Live terciles" ? " (live)" : " (fixed)"), bg)
+        f_cell(5, "Matched on", matchTxt, bg)
+        f_cell(6, "Matched sessions", str.tostring(array.get(st, 0), "0") + " of " + str.tostring(array.size(h_sig)), bg)
+        f_cell(7, "IB broken", f_pct(array.get(st, 1)), bg)
+        f_cell(8, "Both sides taken", f_pct(array.get(st, 2)), bg)
+        ibDirTxt = s_ibC > s_open ? "up" : s_ibC < s_open ? "down" : "flat"
+        f_cell(9, "1st break with IB direction (" + ibDirTxt + ")", f_pct(array.get(st, 3)), bg)
+        f_cell(10, "1st break holds to the close", f_pct(array.get(st, 5)), bg)
+        f_cell(11, "Close back inside IB", f_pct(array.get(st, 4)), bg)
+        f_cell(12, "Median 1st-break extension", na(array.get(st, 6)) ? "—" : str.tostring(array.get(st, 6), "0.00") + "× IB", bg)
+        ks = array.from(k1, k2, k3, k4)
+        for j = 0 to 3
+            f_cell(13 + j, "Reach " + str.tostring(array.get(ks, j)) + "× IB (1st / 2nd side)",
+                 f_pct(array.get(st, 7 + j)) + " / " + f_pct(array.get(st, 11 + j)), bg)
+    else
+        f_cell(3, "IB size", "after " + str.substring(ib_sess, 5, 7) + ":" + str.substring(ib_sess, 7, 9), bg)
+    table.merge_cells(tbl, 0, 17, 1, 17)
+    table.cell(tbl, 0, 17, "From this chart's history since " + (na(firstTime) ? "—" : str.format_time(firstTime, "yyyy-MM-dd", tz)) +
+         " · " + str.tostring(array.size(h_sig)) + " sessions", text_color = #9c9c9c, bgcolor = bg, text_size = size.tiny)

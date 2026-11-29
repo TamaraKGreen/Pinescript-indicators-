@@ -1,0 +1,378 @@
+// This source code is subject to the terms of the Mozilla Public License 2.0 at https://mozilla.org/MPL/2.0/
+// © notprofessorgreen
+
+//@version=6
+indicator("Volatility Dashboard (Fear Gauge)", shorttitle = "Fear Gauge", overlay = false, max_bars_back = 500)
+
+// Everything here is pulled live with request.security() - nothing is hard-coded.
+// - The table shows the latest value of each ratio (live during the session) and its state.
+// - The pane plots one series of your choice; add the indicator several times to stack panes.
+// - Signal stats (daily chart only): forward returns of THIS chart's symbol after each signal, computed from the
+//   chart's own history, compared with the average of all days.
+// Every value used for plots, flags and signals is the latest COMPLETED daily close as of each bar, so history
+// does not repaint.
+
+// ===================================================================================================================
+// Inputs
+// ===================================================================================================================
+var g_SYM = "========= Symbols =========="
+s_vix   = input.symbol("CBOE:VIX",    "VIX",   group = g_SYM)
+s_vix3m = input.symbol("CBOE:VIX3M",  "VIX3M", group = g_SYM)
+s_vix9d = input.symbol("CBOE:VIX9D",  "VIX9D", group = g_SYM)
+s_vix1d = input.symbol("CBOE:VIX1D",  "VIX1D", group = g_SYM)
+s_vix6m = input.symbol("CBOE:VIX6M",  "VIX6M", group = g_SYM)
+s_vxn   = input.symbol("CBOE:VXN",    "VXN",   group = g_SYM)
+s_voli  = input.symbol("NASDAQ:VOLI", "VolDex (VOLI)",   group = g_SYM)
+s_sdex  = input.symbol("NASDAQ:SDEX", "SkewDex (SDEX)",  group = g_SYM)
+s_tdex  = input.symbol("NASDAQ:TDEX", "TailDex (TDEX)",  group = g_SYM)
+s_s5fd  = input.symbol("INDEX:S5FD",  "Breadth (% above 5-day MA)", group = g_SYM)
+
+var g_THR = "========= Thresholds =========="
+t_term    = input.float(1.0,  "VIX/VIX3M inverted at ≥",            step = 0.01, group = g_THR)
+t_flat    = input.float(0.95, "VIX/VIX3M flat at ≥",                step = 0.01, group = g_THR)
+t_near    = input.float(1.0,  "VIX9D/VIX and VIX1D/VIX stress >",   step = 0.01, group = g_THR)
+t_back    = input.float(1.0,  "VIX3M/VIX6M inverted at ≥",          step = 0.01, group = g_THR)
+t_cap     = input.float(2.0,  "SkewDex/VIX capitulation <",         step = 0.05, group = g_THR)
+t_skew    = input.float(3.0,  "SkewDex/VIX stress <",               step = 0.05, group = g_THR)
+t_skewvol = input.float(3.3,  "SkewDex/VOLI stress <",              step = 0.05, group = g_THR)
+t_tail    = input.float(0.29, "TailDex/SkewDex crowded ≥",          step = 0.01, group = g_THR)
+t_tech    = input.float(1.37, "VXN/VIX tech stress ≥",              step = 0.01, group = g_THR)
+t_ivhigh  = input.float(90,   "VolDex IV percentile high ≥",        group = g_THR)
+t_ivlow   = input.float(15,   "VolDex IV percentile low ≤",         group = g_THR)
+t_wash    = input.float(10,   "Breadth washout ≤",                  group = g_THR)
+t_thrust  = input.float(90,   "Breadth thrust ≥ ...",               inline = "th", group = g_THR)
+t_thrlow  = input.float(25,   "... within 10 days of ≤",            inline = "th", group = g_THR)
+t_z       = input.float(2.0,  "VIX 30-day z-score spike ≥",         step = 0.1, group = g_THR)
+iv_len    = input.int(252,    "IV rank / percentile lookback (days)", group = g_THR)
+cool_on   = input.int(5,      "Signal cooldown: days off before an 'on' signal", minval = 1, group = g_THR)
+cool_off  = input.int(2,      "Signal cooldown: days on before an 'off' signal", minval = 1, group = g_THR)
+
+var g_PANE = "========= Pane =========="
+pane = input.string("SkewDex/VIX", "Plot in pane", options = ["None", "IV Rank & Percentile", "VIX z-score",
+     "Breadth (S5FD)", "SkewDex/VIX", "TailDex/SkewDex", "VIX/VIX3M", "VXN/VIX", "Stress flags"], group = g_PANE)
+show_marks = input.bool(true, "Mark signals in the pane", group = g_PANE)
+
+var g_TAB = "========= Tables =========="
+show_table = input.bool(true, "Show fear-gauge table", group = g_TAB)
+tab_pos    = input.string("Top Right", "Position", options = ["Top Right", "Top Left", "Bottom Right", "Bottom Left"], group = g_TAB)
+show_stats = input.bool(true, "Show signal stats (daily chart)", group = g_TAB)
+stats_pos  = input.string("Bottom Left", "Stats position", options = ["Top Right", "Top Left", "Bottom Right", "Bottom Left"], group = g_TAB)
+h1 = input.int(5,  "Stats horizon 1 (days)", minval = 1, group = g_TAB)
+h2 = input.int(20, "Stats horizon 2 (days)", minval = 1, group = g_TAB)
+tab_size = input.string("Small", "Text size", options = ["Tiny", "Small", "Normal"], group = g_TAB)
+
+// ===================================================================================================================
+// Data
+// ===================================================================================================================
+f_pos(p) =>
+    p == "Top Left" ? position.top_left : p == "Bottom Right" ? position.bottom_right : p == "Bottom Left" ? position.bottom_left : position.top_right
+
+f_size(s) =>
+    s == "Tiny" ? size.tiny : s == "Normal" ? size.normal : size.small
+
+// [live, done]: live = latest value (moves intraday); done = latest COMPLETED daily close as of this bar.
+f_daily(string sym) =>
+    [c0, tc0, c1] = request.security(sym, "D", [close, time_close, close[1]], lookahead = barmerge.lookahead_on, ignore_invalid_symbol = true)
+    [c0, time_close >= tc0 ? c0 : c1]
+
+f_ivTuple(int len) =>
+    lo  = ta.lowest(close, len)
+    hi  = ta.highest(close, len)
+    ivr = 100 * (close - lo) / (hi - lo)
+    ivp = ta.percentrank(close, len)
+    [ivr, ivp, time_close, ivr[1], ivp[1]]
+
+f_zTuple() =>
+    z = (close - ta.sma(close, 30)) / ta.stdev(close, 30, false)
+    [z, time_close, z[1]]
+
+f_minTuple() =>
+    mn = ta.lowest(close, 10)
+    [mn, time_close, mn[1]]
+
+[vixL,   vix]   = f_daily(s_vix)
+[vix3mL, vix3m] = f_daily(s_vix3m)
+[vix9dL, vix9d] = f_daily(s_vix9d)
+[vix1dL, vix1d] = f_daily(s_vix1d)
+[vix6mL, vix6m] = f_daily(s_vix6m)
+[vxnL,   vxn]   = f_daily(s_vxn)
+[voliL,  voli]  = f_daily(s_voli)
+[sdexL,  sdex]  = f_daily(s_sdex)
+[tdexL,  tdex]  = f_daily(s_tdex)
+[s5fdL,  s5fd]  = f_daily(s_s5fd)
+
+[ivr0, ivp0, ivtc, ivr1, ivp1] = request.security(s_voli, "D", f_ivTuple(iv_len), lookahead = barmerge.lookahead_on, ignore_invalid_symbol = true)
+ivr = time_close >= ivtc ? ivr0 : ivr1
+ivp = time_close >= ivtc ? ivp0 : ivp1
+[z0, ztc, z1] = request.security(s_vix, "D", f_zTuple(), lookahead = barmerge.lookahead_on, ignore_invalid_symbol = true)
+vixz = time_close >= ztc ? z0 : z1
+[mn0, mntc, mn1] = request.security(s_s5fd, "D", f_minTuple(), lookahead = barmerge.lookahead_on, ignore_invalid_symbol = true)
+s5min10 = time_close >= mntc ? mn0 : mn1
+
+// ratios: completed (for history) and live (for the table)
+r_term  = vix / vix3m
+r_termL = vixL / vix3mL
+r_near  = vix9d / vix
+r_nearL = vix9dL / vixL
+r_day   = vix1d / vix
+r_dayL  = vix1dL / vixL
+r_back  = vix3m / vix6m
+r_backL = vix3mL / vix6mL
+r_skew  = sdex / vix
+r_skewL = sdexL / vixL
+r_sv    = sdex / voli
+r_svL   = sdexL / voliL
+r_tail  = tdex / sdex
+r_tailL = tdexL / sdexL
+r_tech  = vxn / vix
+r_techL = vxnL / vixL
+
+// ===================================================================================================================
+// States, stress count and signals (completed closes)
+// ===================================================================================================================
+f_flag(bool cond, float x) =>
+    na(x) ? na : cond ? 1 : 0
+
+fl_term = f_flag(r_term >= t_term, r_term)
+fl_near = f_flag(r_near > t_near, r_near)
+fl_skew = f_flag(r_skew < t_skew, r_skew)
+fl_tail = f_flag(r_tail >= t_tail, r_tail)
+fl_tech = f_flag(r_tech >= t_tech, r_tech)
+fl_iv   = f_flag(ivp >= t_ivhigh, ivp)
+stress  = fl_term + fl_near + fl_skew + fl_tail + fl_tech + fl_iv   // na if any input is missing
+
+// state on/off as 1/0 (na when the input is missing)
+st_inv  = f_flag(r_term >= t_term, r_term)
+st_cap  = f_flag(r_skew < t_cap, r_skew)
+st_tail = f_flag(r_tail >= t_tail, r_tail)
+st_tech = f_flag(r_tech >= t_tech, r_tech)
+st_wash = f_flag(s5fd <= t_wash, s5fd)
+st_thr  = f_flag(s5fd >= t_thrust and s5min10 <= t_thrlow, s5fd)
+st_spk  = f_flag(vixz >= t_z, vixz)
+
+// on: state switches on after `cool_on` days off; off: switches off after `cool_off` days on.
+// Signals are evaluated once per daily bar (daily chart) - on intraday charts they repeat per bar, so stats are off.
+f_on(st, n) =>
+    st == 1 and math.sum(nz(st, 1) == 0 ? 1 : 0, n)[1] == n
+f_off(st, n) =>
+    st == 0 and math.sum(nz(st, 0) == 1 ? 1 : 0, n)[1] == n
+
+isDaily = timeframe.isdaily
+// evaluated on every bar (they use history), then gated to the daily chart
+on_cap   = f_on(st_cap, cool_on)
+off_cap  = f_off(st_cap, cool_off)
+on_inv   = f_on(st_inv, cool_on)
+off_inv  = f_off(st_inv, cool_off)
+on_tail  = f_on(st_tail, cool_on)
+off_tail = f_off(st_tail, cool_off)
+on_tech  = f_on(st_tech, cool_on)
+on_wash  = f_on(st_wash, cool_on)
+on_thr   = f_on(st_thr, cool_on)
+on_spk   = f_on(st_spk, cool_on)
+sig_cap   = isDaily and on_cap
+sig_capR  = isDaily and off_cap
+sig_inv   = isDaily and on_inv
+sig_norm  = isDaily and off_inv
+sig_tail  = isDaily and on_tail
+sig_tailR = isDaily and off_tail
+sig_tech  = isDaily and on_tech
+sig_wash  = isDaily and on_wash
+sig_thr   = isDaily and on_thr
+sig_spk   = isDaily and on_spk
+
+// ===================================================================================================================
+// Pane
+// ===================================================================================================================
+c_up   = #338ced
+c_dn   = #e76624
+c_bad  = #eb6263
+c_good = #00a888
+c_mute = color.new(#9c9c9c, 40)
+
+p_main = switch pane
+    "IV Rank & Percentile" => ivr
+    "VIX z-score"          => vixz
+    "Breadth (S5FD)"       => s5fd
+    "SkewDex/VIX"          => r_skew
+    "TailDex/SkewDex"      => r_tail
+    "VIX/VIX3M"            => r_term
+    "VXN/VIX"              => r_tech
+    "Stress flags"         => float(stress)
+    => na
+p_second = pane == "IV Rank & Percentile" ? ivp : na
+plot(p_main,   "Pane series",  color = c_up, linewidth = 2)
+plot(p_second, "IV percentile", color = c_dn, linewidth = 2)
+
+lvl1 = switch pane
+    "IV Rank & Percentile" => t_ivhigh
+    "VIX z-score"          => t_z
+    "Breadth (S5FD)"       => t_thrust
+    "SkewDex/VIX"          => t_cap
+    "TailDex/SkewDex"      => t_tail
+    "VIX/VIX3M"            => t_term
+    "VXN/VIX"              => t_tech
+    "Stress flags"         => 2.0
+    => na
+lvl2 = switch pane
+    "IV Rank & Percentile" => t_ivlow
+    "VIX z-score"          => -t_z
+    "Breadth (S5FD)"       => t_wash
+    "SkewDex/VIX"          => t_skew
+    => na
+plot(lvl1, "Threshold 1", color = c_mute, style = plot.style_linebr)
+plot(lvl2, "Threshold 2", color = c_mute, style = plot.style_linebr)
+
+// signal marks, on the series that defines them
+mk_up = show_marks and ((pane == "SkewDex/VIX" and sig_cap) or (pane == "VIX/VIX3M" and sig_norm) or
+     (pane == "TailDex/SkewDex" and sig_tailR) or (pane == "Breadth (S5FD)" and sig_thr))
+mk_dn = show_marks and ((pane == "VXN/VIX" and sig_tech) or (pane == "TailDex/SkewDex" and sig_tail) or
+     (pane == "VIX/VIX3M" and sig_inv) or (pane == "Breadth (S5FD)" and sig_wash))
+plotshape(mk_up ? p_main : na, "Signal (bullish history)", shape.triangleup,   location.absolute, c_good, size = size.small)
+plotshape(mk_dn ? p_main : na, "Signal (stress)",          shape.triangledown, location.absolute, c_bad,  size = size.small)
+
+// ===================================================================================================================
+// Signal stats: forward returns of the chart symbol after each signal (daily chart, chart history only)
+// ===================================================================================================================
+// baseline = all days since the Nations indexes have data on this chart
+inSample = not na(r_skew)
+f_fwd(h) =>
+    close / close[h] - 1
+
+var int   base_n1 = 0
+var float base_s1 = 0.0
+var int   base_n2 = 0
+var float base_s2 = 0.0
+fwd1 = f_fwd(h1)
+fwd2 = f_fwd(h2)
+if isDaily and inSample[h1] and not na(fwd1)
+    base_n1 += 1
+    base_s1 += fwd1
+if isDaily and inSample[h2] and not na(fwd2)
+    base_n2 += 1
+    base_s2 += fwd2
+
+N_SIG = 10
+var array<string> sig_name = array.from("SkewDex/VIX < cap", "SkewDex/VIX back above cap", "VIX/VIX3M inverts",
+     "VIX/VIX3M back below", "TailDex/SkewDex crowded", "TailDex/SkewDex uncrowds", "VXN/VIX tech stress",
+     "Breadth washout", "Breadth thrust", "VIX z-score spike")
+var array<int>   n1 = array.new<int>(N_SIG, 0)
+var array<float> s1 = array.new<float>(N_SIG, 0.0)
+var array<int>   w1 = array.new<int>(N_SIG, 0)
+var array<int>   n2 = array.new<int>(N_SIG, 0)
+var array<float> s2 = array.new<float>(N_SIG, 0.0)
+var array<int>   w2 = array.new<int>(N_SIG, 0)
+var array<int>   lastBar = array.new<int>(N_SIG, -1)
+var array<int>   cnt = array.new<int>(N_SIG, 0)
+
+f_track(int i, bool sig) =>
+    was1 = sig[h1]
+    was2 = sig[h2]
+    if sig
+        array.set(lastBar, i, bar_index)
+        array.set(cnt, i, array.get(cnt, i) + 1)
+    if was1 and not na(fwd1)
+        array.set(n1, i, array.get(n1, i) + 1)
+        array.set(s1, i, array.get(s1, i) + fwd1)
+        array.set(w1, i, array.get(w1, i) + (fwd1 > 0 ? 1 : 0))
+    if was2 and not na(fwd2)
+        array.set(n2, i, array.get(n2, i) + 1)
+        array.set(s2, i, array.get(s2, i) + fwd2)
+        array.set(w2, i, array.get(w2, i) + (fwd2 > 0 ? 1 : 0))
+
+f_track(0, sig_cap)
+f_track(1, sig_capR)
+f_track(2, sig_inv)
+f_track(3, sig_norm)
+f_track(4, sig_tail)
+f_track(5, sig_tailR)
+f_track(6, sig_tech)
+f_track(7, sig_wash)
+f_track(8, sig_thr)
+f_track(9, sig_spk)
+
+var int firstSampleTime = na
+if inSample and na(firstSampleTime)
+    firstSampleTime := time
+
+// ===================================================================================================================
+// Tables
+// ===================================================================================================================
+c_hdr    = #2a2e39
+c_txt    = color.white
+c_dim    = #9c9c9c
+c_norm   = #089981
+c_warn   = #f7a21b
+c_stress = #f23645
+c_info   = #2196f3
+
+f_fmt(x, d) =>
+    na(x) ? "—" : str.tostring(x, d == 2 ? "0.00" : d == 1 ? "0.0" : "0")
+
+var table gauge = table.new(f_pos(tab_pos), 3, 13, border_width = 1)
+var table stats = table.new(f_pos(stats_pos), 7, N_SIG + 3, border_width = 1)
+
+f_row(table t, int r, string name, string val, string st, color stc) =>
+    ts = f_size(tab_size)
+    table.cell(t, 0, r, name, text_color = c_txt, bgcolor = c_hdr, text_size = ts, text_halign = text.align_left)
+    table.cell(t, 1, r, val,  text_color = c_txt, bgcolor = c_hdr, text_size = ts)
+    table.cell(t, 2, r, st,   text_color = color.white, bgcolor = stc, text_size = ts)
+
+if barstate.islast and show_table
+    ts = f_size(tab_size)
+    table.cell(gauge, 0, 0, "FEAR GAUGE", text_color = c_warn, bgcolor = c_hdr, text_size = ts)
+    table.cell(gauge, 1, 0, "NOW",   text_color = c_dim, bgcolor = c_hdr, text_size = ts)
+    table.cell(gauge, 2, 0, "STATE", text_color = c_dim, bgcolor = c_hdr, text_size = ts)
+    f_row(gauge, 1, "VIX/VIX3M", f_fmt(r_termL, 2), r_termL >= t_term ? "INVERTED" : r_termL >= t_flat ? "FLAT" : "NORMAL",
+         r_termL >= t_term ? c_stress : r_termL >= t_flat ? c_warn : c_norm)
+    f_row(gauge, 2, "VIX9D/VIX", f_fmt(r_nearL, 2), r_nearL > t_near ? "ABOVE 1" : "NORMAL", r_nearL > t_near ? c_warn : c_norm)
+    f_row(gauge, 3, "VIX1D/VIX", f_fmt(r_dayL, 2),  r_dayL > t_near ? "ABOVE 1" : "NORMAL",  r_dayL > t_near ? c_warn : c_norm)
+    f_row(gauge, 4, "VIX3M/VIX6M", f_fmt(r_backL, 2), r_backL >= t_back ? "INVERTED" : "NORMAL", r_backL >= t_back ? c_stress : c_norm)
+    f_row(gauge, 5, "SDEX/VIX", f_fmt(r_skewL, 2), r_skewL < t_cap ? "CAPITULATION" : r_skewL < t_skew ? "STRESS" : "NORMAL",
+         r_skewL < t_cap ? c_info : r_skewL < t_skew ? c_warn : c_norm)
+    f_row(gauge, 6, "SDEX/VOLI", f_fmt(r_svL, 2), r_svL < t_skewvol ? "STRESS" : "NORMAL", r_svL < t_skewvol ? c_warn : c_norm)
+    f_row(gauge, 7, "TDEX/SDEX", f_fmt(r_tailL, 2), r_tailL >= t_tail ? "CROWDED" : "NORMAL", r_tailL >= t_tail ? c_warn : c_norm)
+    f_row(gauge, 8, "VXN/VIX", f_fmt(r_techL, 2), r_techL >= t_tech ? "TECH STRESS" : "NORMAL", r_techL >= t_tech ? c_stress : c_norm)
+    thrNow = s5fdL >= t_thrust and s5min10 <= t_thrlow
+    f_row(gauge, 9, "S5FD", f_fmt(s5fdL, 0), s5fdL <= t_wash ? "WASHOUT" : thrNow ? "THRUST" : "NORMAL",
+         s5fdL <= t_wash ? c_stress : thrNow ? c_norm : c_hdr)
+    f_row(gauge, 10, "IVR / IVP", f_fmt(ivr0, 0) + " / " + f_fmt(ivp0, 0) + "%",
+         ivp0 >= t_ivhigh ? "IV HIGH" : ivp0 <= t_ivlow ? "IV LOW" : "NORMAL", ivp0 >= t_ivhigh ? c_stress : ivp0 <= t_ivlow ? c_info : c_norm)
+    f_row(gauge, 11, "VIX z (30d)", f_fmt(z0, 2), z0 >= t_z ? "SPIKE" : "NORMAL", z0 >= t_z ? c_stress : c_norm)
+    liveStress = (r_termL >= t_term ? 1 : 0) + (r_nearL > t_near ? 1 : 0) + (r_skewL < t_skew ? 1 : 0) +
+         (r_tailL >= t_tail ? 1 : 0) + (r_techL >= t_tech ? 1 : 0) + (ivp0 >= t_ivhigh ? 1 : 0)
+    f_row(gauge, 12, "STRESS FLAGS", str.tostring(liveStress) + "/6", liveStress >= 2 ? "STRESSED" : "CALM",
+         liveStress >= 2 ? c_stress : c_norm)
+
+if barstate.islast and show_stats
+    ts = f_size(tab_size)
+    if not isDaily
+        table.cell(stats, 0, 0, "Signal stats need a daily chart", text_color = c_dim, bgcolor = c_hdr, text_size = ts)
+    else
+        b1 = base_n1 > 0 ? base_s1 / base_n1 : na
+        b2 = base_n2 > 0 ? base_s2 / base_n2 : na
+        hdr = array.from("SIGNAL (" + syminfo.ticker + ")", "LAST", "n", str.tostring(h1) + "d avg", str.tostring(h1) + "d vs all",
+             str.tostring(h2) + "d avg", str.tostring(h2) + "d vs all")
+        for c = 0 to 6
+            table.cell(stats, c, 0, array.get(hdr, c), text_color = c_dim, bgcolor = c_hdr, text_size = ts)
+        for i = 0 to N_SIG - 1
+            k1 = array.get(n1, i)
+            k2 = array.get(n2, i)
+            a1 = k1 > 0 ? array.get(s1, i) / k1 * 100 : na
+            a2 = k2 > 0 ? array.get(s2, i) / k2 * 100 : na
+            e1 = a1 - b1 * 100
+            e2 = a2 - b2 * 100
+            lb = array.get(lastBar, i)
+            lastTxt = lb < 0 ? "—" : str.tostring(bar_index - lb) + "d ago"
+            table.cell(stats, 0, i + 1, array.get(sig_name, i), text_color = c_txt, bgcolor = c_hdr, text_size = ts, text_halign = text.align_left)
+            table.cell(stats, 1, i + 1, lastTxt, text_color = lb >= 0 and bar_index - lb <= h1 ? c_warn : c_dim, bgcolor = c_hdr, text_size = ts)
+            table.cell(stats, 2, i + 1, str.tostring(array.get(cnt, i)), text_color = c_dim, bgcolor = c_hdr, text_size = ts)
+            table.cell(stats, 3, i + 1, na(a1) ? "—" : str.tostring(a1, "+0.0;-0.0") + "%", text_color = c_txt, bgcolor = c_hdr, text_size = ts)
+            table.cell(stats, 4, i + 1, na(e1) ? "—" : str.tostring(e1, "+0.0;-0.0") + "%", text_color = c_txt,
+                 bgcolor = na(e1) ? c_hdr : e1 > 0 ? color.new(c_norm, 40) : color.new(c_stress, 40), text_size = ts)
+            table.cell(stats, 5, i + 1, na(a2) ? "—" : str.tostring(a2, "+0.0;-0.0") + "%", text_color = c_txt, bgcolor = c_hdr, text_size = ts)
+            table.cell(stats, 6, i + 1, na(e2) ? "—" : str.tostring(e2, "+0.0;-0.0") + "%", text_color = c_txt,
+                 bgcolor = na(e2) ? c_hdr : e2 > 0 ? color.new(c_norm, 40) : color.new(c_stress, 40), text_size = ts)
+        foot = "All days: " + f_fmt(b1 * 100, 2) + "% / " + f_fmt(b2 * 100, 2) + "%  ·  since " +
+             (na(firstSampleTime) ? "—" : str.format_time(firstSampleTime, "yyyy-MM-dd")) + "  ·  entry at the close the day a signal fires"
+        table.merge_cells(stats, 0, N_SIG + 1, 6, N_SIG + 1)
+        table.cell(stats, 0, N_SIG + 1, foot, text_color = c_dim, bgcolor = c_hdr, text_size = ts, text_halign = text.align_left)
