@@ -7,8 +7,8 @@ indicator("Volatility Dashboard (Fear Gauge)", shorttitle = "Fear Gauge", overla
 // Everything here is pulled live with request.security() - nothing is hard-coded.
 // - The table shows the latest value of each ratio (live during the session) and its state.
 // - The pane plots one series of your choice; add the indicator several times to stack panes.
-// - Signal stats (daily chart only): forward returns of THIS chart's symbol after each signal, computed from the
-//   chart's own history, compared with the average of all days.
+// - Signal stats: forward returns of THIS chart's symbol after each signal, compared with the average of all days.
+//   Computed inside a daily request.security() over the symbol's full daily history, on any chart timeframe.
 // Every value used for plots, flags and signals is the latest COMPLETED daily close as of each bar, so history
 // does not repaint.
 
@@ -55,7 +55,7 @@ show_marks = input.bool(true, "Mark signals in the pane", group = g_PANE)
 var g_TAB = "========= Tables =========="
 show_table = input.bool(true, "Show fear-gauge table", group = g_TAB)
 tab_pos    = input.string("Top Right", "Position", options = ["Top Right", "Top Left", "Bottom Right", "Bottom Left"], group = g_TAB)
-show_stats = input.bool(true, "Show signal stats (daily chart)", group = g_TAB)
+show_stats = input.bool(true, "Show signal stats", group = g_TAB)
 stats_pos  = input.string("Bottom Left", "Stats position", options = ["Top Right", "Top Left", "Bottom Right", "Bottom Left"], group = g_TAB)
 h1 = input.int(5,  "Stats horizon 1 (days)", minval = 1, group = g_TAB)
 h2 = input.int(20, "Stats horizon 2 (days)", minval = 1, group = g_TAB)
@@ -231,68 +231,121 @@ plotshape(mk_up ? p_main : na, "Signal (bullish history)", shape.triangleup,   l
 plotshape(mk_dn ? p_main : na, "Signal (stress)",          shape.triangledown, location.absolute, c_bad,  size = size.small)
 
 // ===================================================================================================================
-// Signal stats: forward returns of the chart symbol after each signal (daily chart, chart history only)
+// Signal stats - computed inside the chart symbol's DAILY context over its full daily history (any chart timeframe)
 // ===================================================================================================================
-// baseline = all days since the Nations indexes have data on this chart
-inSample = not na(r_skew)
-f_fwd(h) =>
-    close / close[h] - 1
-
-var int   base_n1 = 0
-var float base_s1 = 0.0
-var int   base_n2 = 0
-var float base_s2 = 0.0
-fwd1 = f_fwd(h1)
-fwd2 = f_fwd(h2)
-if isDaily and inSample[h1] and not na(fwd1)
-    base_n1 += 1
-    base_s1 += fwd1
-if isDaily and inSample[h2] and not na(fwd2)
-    base_n2 += 1
-    base_s2 += fwd2
-
 N_SIG = 10
-var array<string> sig_name = array.from("SkewDex/VIX < cap", "SkewDex/VIX back above cap", "VIX/VIX3M inverts",
+sig_name = array.from("SkewDex/VIX < cap", "SkewDex/VIX back above cap", "VIX/VIX3M inverts",
      "VIX/VIX3M back below", "TailDex/SkewDex crowded", "TailDex/SkewDex uncrowds", "VXN/VIX tech stress",
      "Breadth washout", "Breadth thrust", "VIX z-score spike")
-var array<int>   n1 = array.new<int>(N_SIG, 0)
-var array<float> s1 = array.new<float>(N_SIG, 0.0)
-var array<int>   w1 = array.new<int>(N_SIG, 0)
-var array<int>   n2 = array.new<int>(N_SIG, 0)
-var array<float> s2 = array.new<float>(N_SIG, 0.0)
-var array<int>   w2 = array.new<int>(N_SIG, 0)
-var array<int>   lastBar = array.new<int>(N_SIG, -1)
-var array<int>   cnt = array.new<int>(N_SIG, 0)
 
-f_track(int i, bool sig) =>
+f_asof(string sym, int ref) =>
+    [c0, tc0, c1] = request.security(sym, "D", [close, time_close, close[1]], lookahead = barmerge.lookahead_on, ignore_invalid_symbol = true)
+    ref >= tc0 ? c0 : c1
+
+// record one signal: count, last bar, forward returns h1 / h2 days later (entry at the close of the signal day)
+f_trk(int i, bool sig, float r1, float r2, array<int> cnt, array<int> lastB, array<int> n1, array<float> s1,
+     array<int> n2, array<float> s2) =>
     was1 = sig[h1]
     was2 = sig[h2]
     if sig
-        array.set(lastBar, i, bar_index)
         array.set(cnt, i, array.get(cnt, i) + 1)
-    if was1 and not na(fwd1)
+        array.set(lastB, i, bar_index)
+    if was1 and not na(r1)
         array.set(n1, i, array.get(n1, i) + 1)
-        array.set(s1, i, array.get(s1, i) + fwd1)
-        array.set(w1, i, array.get(w1, i) + (fwd1 > 0 ? 1 : 0))
-    if was2 and not na(fwd2)
+        array.set(s1, i, array.get(s1, i) + r1)
+    if was2 and not na(r2)
         array.set(n2, i, array.get(n2, i) + 1)
-        array.set(s2, i, array.get(s2, i) + fwd2)
-        array.set(w2, i, array.get(w2, i) + (fwd2 > 0 ? 1 : 0))
+        array.set(s2, i, array.get(s2, i) + r2)
 
-f_track(0, sig_cap)
-f_track(1, sig_capR)
-f_track(2, sig_inv)
-f_track(3, sig_norm)
-f_track(4, sig_tail)
-f_track(5, sig_tailR)
-f_track(6, sig_tech)
-f_track(7, sig_wash)
-f_track(8, sig_thr)
-f_track(9, sig_spk)
+// output: for signal i -> [i*4] count, [i*4+1] days since last, [i*4+2] avg h1 %, [i*4+3] avg h2 %;
+// [40] all-days avg h1 %, [41] all-days avg h2 %, [42] first sample time
+f_sigHistory() =>
+    var array<int>   cnt   = array.new<int>(N_SIG, 0)
+    var array<int>   lastB = array.new<int>(N_SIG, -1)
+    var array<int>   n1 = array.new<int>(N_SIG, 0)
+    var array<float> s1 = array.new<float>(N_SIG, 0.0)
+    var array<int>   n2 = array.new<int>(N_SIG, 0)
+    var array<float> s2 = array.new<float>(N_SIG, 0.0)
+    var int   bn1 = 0
+    var float bs1 = 0.0
+    var int   bn2 = 0
+    var float bs2 = 0.0
+    var int   firstT = na
 
-var int firstSampleTime = na
-if inSample and na(firstSampleTime)
-    firstSampleTime := time
+    // this day's index closes (they close before the futures session ends)
+    dv  = f_asof(s_vix, time_close)
+    dv3 = f_asof(s_vix3m, time_close)
+    dsd = f_asof(s_sdex, time_close)
+    dtd = f_asof(s_tdex, time_close)
+    dvn = f_asof(s_vxn, time_close)
+    ds5 = f_asof(s_s5fd, time_close)
+    [m0, mtc, m1] = request.security(s_s5fd, "D", f_minTuple(), lookahead = barmerge.lookahead_on, ignore_invalid_symbol = true)
+    ds5min = time_close >= mtc ? m0 : m1
+    [q0, qtc, q1] = request.security(s_vix, "D", f_zTuple(), lookahead = barmerge.lookahead_on, ignore_invalid_symbol = true)
+    dz = time_close >= qtc ? q0 : q1
+
+    xs = dsd / dv
+    xt = dv / dv3
+    xa = dtd / dsd
+    xn = dvn / dv
+    stCap  = f_flag(xs < t_cap, xs)
+    stInv  = f_flag(xt >= t_term, xt)
+    stTail = f_flag(xa >= t_tail, xa)
+    stTech = f_flag(xn >= t_tech, xn)
+    stWash = f_flag(ds5 <= t_wash, ds5)
+    stThr  = f_flag(ds5 >= t_thrust and ds5min <= t_thrlow, ds5)
+    stSpk  = f_flag(dz >= t_z, dz)
+    g0 = f_on(stCap, cool_on)
+    g1 = f_off(stCap, cool_off)
+    g2 = f_on(stInv, cool_on)
+    g3 = f_off(stInv, cool_off)
+    g4 = f_on(stTail, cool_on)
+    g5 = f_off(stTail, cool_off)
+    g6 = f_on(stTech, cool_on)
+    g7 = f_on(stWash, cool_on)
+    g8 = f_on(stThr, cool_on)
+    g9 = f_on(stSpk, cool_on)
+
+    r1 = close / close[h1] - 1
+    r2 = close / close[h2] - 1
+    inS = not na(xs)
+    if inS and na(firstT)
+        firstT := time
+    if inS[h1] and not na(r1)
+        bn1 += 1
+        bs1 += r1
+    if inS[h2] and not na(r2)
+        bn2 += 1
+        bs2 += r2
+    f_trk(0, g0, r1, r2, cnt, lastB, n1, s1, n2, s2)
+    f_trk(1, g1, r1, r2, cnt, lastB, n1, s1, n2, s2)
+    f_trk(2, g2, r1, r2, cnt, lastB, n1, s1, n2, s2)
+    f_trk(3, g3, r1, r2, cnt, lastB, n1, s1, n2, s2)
+    f_trk(4, g4, r1, r2, cnt, lastB, n1, s1, n2, s2)
+    f_trk(5, g5, r1, r2, cnt, lastB, n1, s1, n2, s2)
+    f_trk(6, g6, r1, r2, cnt, lastB, n1, s1, n2, s2)
+    f_trk(7, g7, r1, r2, cnt, lastB, n1, s1, n2, s2)
+    f_trk(8, g8, r1, r2, cnt, lastB, n1, s1, n2, s2)
+    f_trk(9, g9, r1, r2, cnt, lastB, n1, s1, n2, s2)
+
+    out = array.new<float>(43, na)
+    for i = 0 to N_SIG - 1
+        k1 = array.get(n1, i)
+        k2 = array.get(n2, i)
+        lb = array.get(lastB, i)
+        array.set(out, i * 4, array.get(cnt, i))
+        array.set(out, i * 4 + 1, lb < 0 ? na : bar_index - lb)
+        array.set(out, i * 4 + 2, k1 > 0 ? 100 * array.get(s1, i) / k1 : na)
+        array.set(out, i * 4 + 3, k2 > 0 ? 100 * array.get(s2, i) / k2 : na)
+    array.set(out, 40, bn1 > 0 ? 100 * bs1 / bn1 : na)
+    array.set(out, 41, bn2 > 0 ? 100 * bs2 / bn2 : na)
+    array.set(out, 42, firstT)
+    out
+
+sh = request.security(syminfo.tickerid, "D", f_sigHistory(), lookahead = barmerge.lookahead_on)
+
+f_s(int idx) =>
+    na(sh) ? na : array.get(sh, idx)
 
 // ===================================================================================================================
 // Tables
@@ -345,34 +398,30 @@ if barstate.islast and show_table
 
 if barstate.islast and show_stats
     ts = f_size(tab_size)
-    if not isDaily
-        table.cell(stats, 0, 0, "Signal stats need a daily chart", text_color = c_dim, bgcolor = c_hdr, text_size = ts)
-    else
-        b1 = base_n1 > 0 ? base_s1 / base_n1 : na
-        b2 = base_n2 > 0 ? base_s2 / base_n2 : na
-        hdr = array.from("SIGNAL (" + syminfo.ticker + ")", "LAST", "n", str.tostring(h1) + "d avg", str.tostring(h1) + "d vs all",
-             str.tostring(h2) + "d avg", str.tostring(h2) + "d vs all")
-        for c = 0 to 6
-            table.cell(stats, c, 0, array.get(hdr, c), text_color = c_dim, bgcolor = c_hdr, text_size = ts)
-        for i = 0 to N_SIG - 1
-            k1 = array.get(n1, i)
-            k2 = array.get(n2, i)
-            a1 = k1 > 0 ? array.get(s1, i) / k1 * 100 : na
-            a2 = k2 > 0 ? array.get(s2, i) / k2 * 100 : na
-            e1 = a1 - b1 * 100
-            e2 = a2 - b2 * 100
-            lb = array.get(lastBar, i)
-            lastTxt = lb < 0 ? "—" : str.tostring(bar_index - lb) + "d ago"
-            table.cell(stats, 0, i + 1, array.get(sig_name, i), text_color = c_txt, bgcolor = c_hdr, text_size = ts, text_halign = text.align_left)
-            table.cell(stats, 1, i + 1, lastTxt, text_color = lb >= 0 and bar_index - lb <= h1 ? c_warn : c_dim, bgcolor = c_hdr, text_size = ts)
-            table.cell(stats, 2, i + 1, str.tostring(array.get(cnt, i)), text_color = c_dim, bgcolor = c_hdr, text_size = ts)
-            table.cell(stats, 3, i + 1, na(a1) ? "—" : str.tostring(a1, "+0.0;-0.0") + "%", text_color = c_txt, bgcolor = c_hdr, text_size = ts)
-            table.cell(stats, 4, i + 1, na(e1) ? "—" : str.tostring(e1, "+0.0;-0.0") + "%", text_color = c_txt,
-                 bgcolor = na(e1) ? c_hdr : e1 > 0 ? color.new(c_norm, 40) : color.new(c_stress, 40), text_size = ts)
-            table.cell(stats, 5, i + 1, na(a2) ? "—" : str.tostring(a2, "+0.0;-0.0") + "%", text_color = c_txt, bgcolor = c_hdr, text_size = ts)
-            table.cell(stats, 6, i + 1, na(e2) ? "—" : str.tostring(e2, "+0.0;-0.0") + "%", text_color = c_txt,
-                 bgcolor = na(e2) ? c_hdr : e2 > 0 ? color.new(c_norm, 40) : color.new(c_stress, 40), text_size = ts)
-        foot = "All days: " + f_fmt(b1 * 100, 2) + "% / " + f_fmt(b2 * 100, 2) + "%  ·  since " +
-             (na(firstSampleTime) ? "—" : str.format_time(firstSampleTime, "yyyy-MM-dd")) + "  ·  entry at the close the day a signal fires"
-        table.merge_cells(stats, 0, N_SIG + 1, 6, N_SIG + 1)
-        table.cell(stats, 0, N_SIG + 1, foot, text_color = c_dim, bgcolor = c_hdr, text_size = ts, text_halign = text.align_left)
+    b1 = f_s(40)
+    b2 = f_s(41)
+    hdr = array.from("SIGNAL (" + syminfo.ticker + ", daily)", "LAST", "n", str.tostring(h1) + "d avg", str.tostring(h1) + "d vs all",
+         str.tostring(h2) + "d avg", str.tostring(h2) + "d vs all")
+    for c = 0 to 6
+        table.cell(stats, c, 0, array.get(hdr, c), text_color = c_dim, bgcolor = c_hdr, text_size = ts)
+    for i = 0 to N_SIG - 1
+        a1 = f_s(i * 4 + 2)
+        a2 = f_s(i * 4 + 3)
+        e1 = a1 - b1
+        e2 = a2 - b2
+        ago = f_s(i * 4 + 1)
+        table.cell(stats, 0, i + 1, array.get(sig_name, i), text_color = c_txt, bgcolor = c_hdr, text_size = ts, text_halign = text.align_left)
+        table.cell(stats, 1, i + 1, na(ago) ? "—" : str.tostring(ago, "0") + "d ago", text_color = not na(ago) and ago <= h1 ? c_warn : c_dim,
+             bgcolor = c_hdr, text_size = ts)
+        table.cell(stats, 2, i + 1, na(f_s(i * 4)) ? "—" : str.tostring(f_s(i * 4), "0"), text_color = c_dim, bgcolor = c_hdr, text_size = ts)
+        table.cell(stats, 3, i + 1, na(a1) ? "—" : str.tostring(a1, "+0.0;-0.0") + "%", text_color = c_txt, bgcolor = c_hdr, text_size = ts)
+        table.cell(stats, 4, i + 1, na(e1) ? "—" : str.tostring(e1, "+0.0;-0.0") + "%", text_color = c_txt,
+             bgcolor = na(e1) ? c_hdr : e1 > 0 ? color.new(c_norm, 40) : color.new(c_stress, 40), text_size = ts)
+        table.cell(stats, 5, i + 1, na(a2) ? "—" : str.tostring(a2, "+0.0;-0.0") + "%", text_color = c_txt, bgcolor = c_hdr, text_size = ts)
+        table.cell(stats, 6, i + 1, na(e2) ? "—" : str.tostring(e2, "+0.0;-0.0") + "%", text_color = c_txt,
+             bgcolor = na(e2) ? c_hdr : e2 > 0 ? color.new(c_norm, 40) : color.new(c_stress, 40), text_size = ts)
+    ft = f_s(42)
+    foot = "All days: " + f_fmt(b1, 2) + "% / " + f_fmt(b2, 2) + "%  ·  since " +
+         (na(ft) ? "—" : str.format_time(int(ft), "yyyy-MM-dd")) + "  ·  full daily history  ·  entry at the close the day a signal fires"
+    table.merge_cells(stats, 0, N_SIG + 1, 6, N_SIG + 1)
+    table.cell(stats, 0, N_SIG + 1, foot, text_color = c_dim, bgcolor = c_hdr, text_size = ts, text_halign = text.align_left)
