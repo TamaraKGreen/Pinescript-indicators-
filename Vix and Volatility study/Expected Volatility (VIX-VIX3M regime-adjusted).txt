@@ -257,6 +257,7 @@ f_zone(int j, float a, float b, float anchor, int t0, int t1, string name, bool 
              border_color = color.new(upper_shade_color, 40), border_style = line.style_dotted, border_width = 1)
         box.new(t0, math.exp(logI - b * k), t1, math.exp(logI - a * k), xloc = xloc.bar_time, bgcolor = na,
              border_color = color.new(lower_shade_color, 40), border_style = line.style_dotted, border_width = 1)
+        _done = true
     else if show
         k = array.get(KS, j)
         logI = math.log(anchor)
@@ -273,6 +274,8 @@ f_zone(int j, float a, float b, float anchor, int t0, int t1, string name, bool 
                  style = label.style_label_left, color = color.new(upper_shade_color, 100), textcolor = upper_shade_color, size = get_label_size("Small"))
             label.new(t1, (dnTop + dnBot) / 2, name + " ↓" + (show_label_odds ? f_pct(hd) : ""), xloc = xloc.bar_time,
                  style = label.style_label_left, color = color.new(lower_shade_color, 100), textcolor = lower_shade_color, size = get_label_size("Small"))
+        _done = true
+    true
 
 curRatio = f_asof(s_vix, time_close) / f_asof(s_vix3m, time_close)
 
