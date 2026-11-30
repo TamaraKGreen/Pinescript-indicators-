@@ -1,0 +1,164 @@
+VOLATILITY DASHBOARD (FEAR GAUGE)
+
+A one-glance dashboard of the volatility market for index futures traders. It reads the VIX family, the Nasdaq volatility indexes and VIX futures live from TradingView, turns them into simple ratios, and tells you in plain words what each one means for the size of the moves you should expect. It also measures, from your chart symbol's own daily history, what happened after each volatility signal in the past.
+
+Everything is calculated live with request.security(). No numbers are typed into the code, so the statistics update every day and work on any symbol you load (NQ, ES, MNQ, MES, SPY, QQQ and so on).
+
+
+WHY WATCH VOLATILITY AT ALL?
+
+Price charts show you what has happened. The options market shows you what traders are paying to protect themselves against what MIGHT happen. Volatility indexes are a summary of those option prices.
+
+The most useful lesson from the research behind this script is simple:
+
+- Volatility tells you a lot about HOW FAR the market is likely to move.
+- It tells you very little about WHICH WAY it will move tomorrow.
+
+So use this dashboard to size positions, place stops and choose between trend and fade tactics. Do not use it as a buy or sell button.
+
+
+A 2-MINUTE PRIMER: WHAT THE INDEXES ARE
+
+VIX - the market's estimate of how much the S&P 500 will move over the next 30 days, quoted as an annual percentage. A rough rule: VIX divided by 16 is the "normal" daily move in percent. VIX 16 means about 1% a day. VIX 32 means about 2% a day.
+
+VIX9D, VIX1D - the same idea over 9 days and over 1 day. They react faster to near-term events (CPI, FOMC, earnings).
+
+VIX3M, VIX6M - the same idea over 3 and 6 months. They move slowly and act as the "baseline" level of fear.
+
+VXN - the Nasdaq-100 version of VIX. Nasdaq normally moves more than the S&P, so VXN normally sits above VIX.
+
+VOLI (VolDex) - an at-the-money implied volatility index from Nasdaq. Used here for IV rank and IV percentile.
+
+SDEX (SkewDex) - measures how expensive downside protection (out-of-the-money puts) is compared with at-the-money options. Higher readings mean put protection costs more relative to normal options.
+
+TDEX (TailDex) - measures the price of far out-of-the-money "crash" protection.
+
+VX1, VX2 - the first and second VIX futures contracts. They show where traders expect VIX to be in one and two months.
+
+S5FD - the percentage of S&P 500 stocks trading above their 5-day moving average. A quick breadth reading: is the move broad or narrow?
+
+
+WHY RATIOS INSTEAD OF RAW LEVELS?
+
+A VIX of 20 meant calm in 2008 and nervous in 2017. Raw levels drift with the times. Ratios compare one part of the volatility market with another part, so they mean the same thing in any year. Each ratio below answers one question.
+
+
+THE FEAR GAUGE TABLE: WHAT EACH ROW TELLS YOU
+
+Every row shows the live value, a coloured state, and a "What it means" column in plain words. Green = normal, amber = building or elevated, red = stress, blue = an unusual reading that has historically been interesting.
+
+VIX/VIX3M (the term structure)
+Question: is fear about the next month higher than fear about the next three months?
+Normal: below 1. Short-term fear is lower than long-term fear, which is how calm markets look.
+Flat (0.95 or more): stress is building.
+Inverted (1 or more): acute stress. Ranges tend to be much wider than VIX alone suggests.
+The moment it drops back below 1 after an inversion has historically been one of the more interesting signals (see Signal Stats).
+
+VIX9D/VIX
+Question: is an event in the next few days being priced?
+Above 1 means traders are paying up for the next 9 days specifically. Expect wider ranges around the event. No reliable direction edge.
+
+VIX1D/VIX
+Question: is TODAY priced as unusually hot?
+Above 1 means the options market expects a larger than normal move today.
+
+VIX3M/VIX6M
+Question: has the stress spread out to the longer term?
+Inverted means fear is not just short-term. These periods are rarer and more violent in both directions.
+
+VIX/VX1 (spot versus the front VIX future)
+Question: is today's fear higher than the fear expected in a month?
+Below 1 (contango) is normal. Above 1 (backwardation) is a stress regime.
+
+VX1/VX2 and VX2/VX1 contango %
+Question: what shape is the VIX futures curve?
+Steep contango (VX2 more than 5% above VX1) means complacency: long-VIX products lose value as they roll. An inverted futures curve means front-month fear.
+
+SDEX/VIX (cost of put protection versus overall volatility)
+Question: how panicked is the hedging?
+Below 3 = stress: hedgers are paying up. Below 2 = capitulation: a rare reading that has historically come near panic lows.
+
+SDEX/VOLI
+Question: is the fear in the puts or in spot volatility?
+Low readings mean protection is cheap compared with at-the-money volatility, so the fear is showing up in spot moves.
+
+TDEX/SDEX (crash protection versus normal put protection)
+Question: are traders crowding into crash insurance?
+0.29 or more = crowded. When it un-crowds again, that has historically been followed by better than average returns.
+
+VXN/VIX (Nasdaq fear versus S&P fear)
+Question: is tech under specific stress?
+1.37 or more = tech stress. Historically NQ lagged the S&P and ranges ran wider during these periods. Important for NQ traders.
+
+S5FD (breadth)
+Question: is the selling or buying broad?
+10 or less = washout (almost everything is below its 5-day average). A jump from 25 or less to 90 or more within 10 days = breadth thrust.
+
+IVR / IVP (VolDex IV rank and IV percentile)
+Question: is volatility high or low compared with its own past year?
+IV percentile 90 or more = high. 15 or less = quiet, which tends to favour tighter ranges and fading moves.
+
+VIX z (30d)
+Question: did VIX just spike?
+A z-score of 2 or more means VIX is far above its 30-day average: a fresh shock.
+
+STRESS FLAGS
+A count of six warning lights: VIX/VIX3M inverted, VIX9D/VIX above 1, SDEX/VIX below 3, TDEX/SDEX crowded, VXN/VIX tech stress, IV percentile 90 or more. Two or more = STRESSED. In stressed regimes sessions have historically been wider than the implied move suggests, the initial balance is broken on both sides more often, and the day's high or low tends to come later.
+
+
+THE SIGNAL STATS TABLE
+
+For twelve signals (for example "VIX/VIX3M back below 1" or "VXN/VIX tech stress"), the script goes through your chart symbol's full daily history and records what happened after each one. Columns:
+
+LAST - how many days ago it last fired (amber if inside your second horizon).
+n - how many times it has fired. Small n means the result is fragile. Treat anything under about 20 with care.
+5d avg / 20d avg - average return of your chart symbol over the next 5 and 20 days (both horizons can be changed).
+vs all - the same average minus the average of ALL days. This is the number that matters: it removes the market's normal upward drift.
+SINCE SIGNAL - how far price has moved since the most recent signal.
+VS AVG PATH - whether the current move is ahead of or behind the average path after past signals at the same number of days.
+
+Returns are measured from the close of the day the signal fired. Signals use a cooldown so one long episode is not counted many times.
+
+
+THE WARNING LIGHTS TABLE
+
+One row per number of stress flags lit (0 to 5-6). For each row: how many days in history, the average range of the NEXT session (in % and in points at today's price), the average 20-day return and the share of 20-day periods that finished higher. Today's row is highlighted.
+
+Read it like this: more lights usually means wider next-day ranges. The return columns are context, not a direction call.
+
+
+THE PANE
+
+Choose one series to plot (SkewDex/VIX by default). Grey lines show the thresholds. With "Mark signals" on, green triangles mark signals that have historically been followed by above-average returns and red triangles mark stress signals. Add the indicator more than once to show several panes.
+
+
+HOW TO USE IT (A SIMPLE ROUTINE)
+
+1. Before the session, check STRESS FLAGS.
+   - 0-1 (CALM): normal ranges. The open often marks one end of the day. Fading extremes works more often.
+   - 2 or more (STRESSED): expect wider ranges. Consider smaller size and wider stops. Two-sided days are more common.
+2. Check VXN/VIX if you trade NQ. Tech stress means NQ-specific risk.
+3. Check the Signal Stats for anything that fired in the last 20 days, and look at n before trusting the number.
+4. Pair it with the Expected Volatility indicator to turn the regime into price levels.
+
+
+INPUTS AND SETTINGS
+
+Symbols - every index and future can be swapped (for example if your data plan uses different tickers).
+Thresholds - every level used for the states, flags and signals. Defaults come from the research; change them only if you know why.
+IV lookback - days used for IV rank and percentile (252 = one year).
+Signal cooldown - days a condition must be off before a new "on" signal counts, and on before an "off" signal counts.
+Pane - series to plot and signal markers on or off.
+Appearance - Light (default) or Dark theme.
+Fear-gauge table / Signal-stats table / Warning-lights table - each has its own show/hide, position and text size, so you can place them independently. Stats horizons 1 and 2 (5 and 20 days by default) apply to the signal and warning-lights tables.
+
+
+GOOD TO KNOW
+
+- Values use the latest COMPLETED daily close at each bar, so history does not repaint. The table also shows live readings during the session.
+- The statistics are calculated on the daily bars of your chart symbol, whatever chart timeframe you are on.
+- If a row shows "—", that symbol is not available on your data plan. VIX futures (VX1!, VX2!) may need Cboe futures data.
+- SDEX, TDEX and VOLI have a shorter history than VIX, so signals that use them have smaller samples.
+- Past behaviour does not guarantee future results. The statistics describe what happened historically on your symbol. They are not predictions and they are not trade recommendations.
+
+This script is for education and research. It is not financial advice.

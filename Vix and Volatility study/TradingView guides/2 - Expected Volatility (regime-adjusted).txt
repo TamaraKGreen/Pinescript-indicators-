@@ -1,0 +1,144 @@
+EXPECTED VOLATILITY (REGIME-ADJUSTED)
+
+Draws the day's expected move as zones on your chart, based on what the options market is pricing, then adjusts those zones for the current volatility regime and shows how often past sessions actually reached them. It also draws probability levels taken from real past sessions and a live range projection.
+
+All statistics are calculated live from your chart symbol's full daily history with request.security(). Nothing is hard-coded.
+
+
+WHY EXPECTED-MOVE ZONES?
+
+A volatility index such as VIX or VXN is the options market's estimate of how much an index will move, quoted as a yearly percentage. Converted to a single day, it gives a "normal" daily move. Drawing that move around yesterday's close shows where today's high and low would land on a typical day.
+
+Traders use these zones to:
+- judge whether a move is ordinary or stretched,
+- set realistic targets (not hoping for a 2% move on a quiet day),
+- place stops outside normal noise,
+- decide when the day's range is "used up" and fading becomes more sensible than chasing.
+
+
+HOW THE ZONES ARE BUILT
+
+- Anchor: the previous daily close of your chart symbol.
+- Two daily move estimates are taken from the volatility index: index / 16 (trading-day basis) and index / √365 (calendar-day basis). Each zone is the band between them.
+- Zones are drawn at 0.25, 0.5, 1.0 and 1.5 times that move, above and below the anchor, in log terms (percentage moves, not points).
+- Each zone covers one trading day (from the 18:00 New York futures open to the daily close).
+
+Which volatility index?
+- On NQ / MNQ charts the script uses VXN (the Nasdaq-100 volatility index) automatically.
+- On everything else it uses VOLI (VolDex).
+- Why: Nasdaq moves more than the S&P. Using an S&P-style index on NQ produced zones that were reached far more often than on ES, so the same zone meant different odds. VXN puts NQ on an equal footing.
+- You can choose any index with the "Custom" setting.
+
+
+WHAT "REGIME-ADJUSTED" MEANS
+
+Implied volatility does not tell the whole story. When short-term fear is higher than longer-term fear, actual ranges tend to be WIDER than the volatility index suggests. When everything is calm, they tend to be narrower.
+
+The script measures this with VIX/VIX3M (one-month fear divided by three-month fear):
+- Below 1: calm curve, zones slightly narrower.
+- At or above 1: stressed curve, zones wider.
+
+The size of the adjustment is not guessed. It is fitted live, from a regression of your symbol's past session sizes on VIX/VIX3M, and limited to between 0.6× and 1.8× by default. The table header shows the multiplier in use (for example "zones ×1.20").
+
+Why it matters: with classic zones, the 1× zone was reached on about 24% of the calmest days but about 39% of the most stressed days (NQ with VXN). After the adjustment, the hit rate stays much more consistent across regimes, so a zone means roughly the same thing every day.
+
+
+THE WARNING LIGHTS (STRESS FLAGS)
+
+The regime label (CALM or STRESSED) comes from six warning lights read at the prior daily close:
+1. VIX/VIX3M at or above 1 (curve inverted)
+2. VIX9D/VIX above 1 (near-term event priced)
+3. SkewDex/VIX below 3 (heavy put buying)
+4. TailDex/SkewDex at or above 0.29 (crash protection crowded)
+5. VXN/VIX at or above 1.37 (tech-specific stress)
+6. VolDex IV percentile at or above 90 (volatility high for the past year)
+
+Two or more lights = STRESSED (adjustable). The hit rates in the table are split by this regime.
+
+
+PROBABILITY LEVELS (GREY LINES)
+
+The SD zones come from theory. The probability levels come from history. For sessions in the same regime as today, the script measures how far price actually travelled above and below the prior close, then draws:
+
+- "75% reach": 3 out of 4 past sessions got at least this far.
+- "50% reach" (solid, thicker): half of the sessions got this far. The typical day.
+- "25% reach": only 1 in 4 got this far. Stretched.
+- "10% reach": only 1 in 10 got this far. Extreme.
+
+Up and down are measured separately, so if the market tends to fall faster than it rises, the levels show it.
+
+How to use them: the 50% line is a sensible first target. Beyond 25%, the odds of going much further drop quickly, so trailing stops or taking profit becomes more sensible. Near the 10% line you are in unusual territory.
+
+
+LIVE RANGE PROJECTION (PURPLE DASHED LINES)
+
+Once the day has made a high and a low, the script projects where the OTHER extreme would land if today ends up as a typical session for this regime:
+- Upper line = today's low + the median session range.
+- Lower line = today's high − the median session range.
+
+If price has already made a big move up, the lower purple line shows how far a typical day could still pull back from the high, and the other way around.
+
+
+THE TABLE
+
+Header: the volatility index used and your symbol.
+Flags row: warning lights at the prior close, the regime, VIX/VIX3M and the zone multiplier.
+Zone rows: for each zone (0.25, 0.5, 1, 1.5), the share of past sessions whose high (UP) or low (DOWN) reached the zone, in today's regime and across all sessions.
+Range so far: today's high-to-low range in points and as a % of the median session range for this regime.
+  - Green "room to expand": under 75% used.
+  - Amber "most of the range used": 75-99%.
+  - Red "typical range done: fades favoured": 100% or more.
+Warning lights row: the median session range on past days with the same number of lights as today, with the sample size n, and how many sessions the probability levels come from.
+Sessions row: how many sessions are in each regime and how far back the history goes.
+
+How to read a hit rate: "1 SD ↑ 19%" means the day's high reached the 1 SD upper zone on 19% of past sessions in this regime. It is a frequency, not a forecast.
+
+
+HOW TO USE IT (A SIMPLE ROUTINE)
+
+1. At the open, note the regime and the multiplier. STRESSED + a multiplier above 1 means plan for a wider day.
+2. Use the 0.5 SD zone and the 50% probability level as normal targets. Treat the 1 SD zone and 25% level as stretched.
+3. Watch "Range so far". Above 100% the typical day is done: chasing breakouts gets less attractive and fading extremes becomes more sensible.
+4. Use the purple projection to judge how much room is left in the opposite direction.
+
+
+INPUTS AND SETTINGS
+
+Session Settings
+- Timezone for dates in the table (America/New_York handles daylight saving).
+- Draw zones for the last N sessions (20 by default).
+- Volatility index: Auto (VXN on NQ, VOLI otherwise) or Custom, plus the symbols used.
+
+Shading Settings
+- Show shaded zones, transparency and colours.
+- Show zone labels and add the live hit rate to each label.
+- Keep labels on past sessions: off by default, so old labels do not sit at the start of the next session and look like today's levels.
+
+Level Types
+- Levels: SD zones, Probability levels or Both.
+- Probability level colour.
+- Show range projection and its colour.
+
+Zone Level Settings
+- Show or hide each zone (0.25, 0.5, 1.0, 1.5 SD).
+
+Volatility Regime
+- Zones: Regime-adjusted (default), Classic (no adjustment) or Both (adjusted shading with classic zones as dotted outlines).
+- Minimum sessions before adjusting, and the minimum / maximum multiplier.
+- Stressed = at least this many flags (2 by default).
+- The symbols and thresholds for all six warning lights.
+
+Stats Table
+- Light (default) or Dark theme, show/hide, position and text size.
+
+
+GOOD TO KNOW
+
+- Built for index futures with extended hours (NQ, ES and micros), on intraday charts. It works on other symbols, but the session timing assumes the CME futures day.
+- Statistics use the symbol's full daily history, calculated inside a daily request, so they do not depend on how many bars your chart has loaded. Each day's statistics only use earlier days.
+- Probability levels are calculated for roughly the last 25 sessions only (it is the heaviest part of the script). Older sessions show the SD zones only.
+- "Reached" means the daily high or low touched the inner edge of a zone.
+- If a value shows "—", one of the symbols is not available on your data plan.
+- Past behaviour does not guarantee future results. Zones and levels describe typical ranges. They are not predictions of direction and not trade recommendations.
+
+This script is for education and research. It is not financial advice.

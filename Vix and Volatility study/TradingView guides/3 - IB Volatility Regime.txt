@@ -1,0 +1,111 @@
+IB VOLATILITY REGIME (LIVE STATS)
+
+Measures the initial balance (IB) against the move the options market expects for the day, reads the current volatility regime, and then shows how often similar past sessions broke the IB, took both sides, and reached extension levels. All odds are built live from your chart symbol's own history.
+
+
+WHAT IS THE INITIAL BALANCE?
+
+The initial balance is the high and low of the first hour of the regular session (09:30-10:30 New York by default). Many traders use it as the day's first reference range:
+- A break of the IB high or low often signals which side is in control.
+- Some days break one side and trend. Others break both sides and rotate.
+- Extensions of the IB (0.5×, 1×, 1.5×, 2× its height beyond the high or low) are common targets.
+
+The problem: a 100-point IB on a quiet day and a 100-point IB on a panicky day are not the same thing. This script puts the IB into context.
+
+
+WHY ADD VOLATILITY?
+
+1. IB size relative to the implied move
+   The script divides the IB range by the day's implied move (from VXN on NQ / MNQ, VIX otherwise). The result is the IB in "implied moves":
+   - SMALL IB: the first hour used little of the expected move. There is plenty of range left, so breaks are more likely.
+   - LARGE IB: the first hour already used much of the expected move. The day more often stays inside or only extends a little.
+   By default, small / medium / large are the lower, middle and upper thirds of your symbol's own past IB sizes, updated live.
+
+2. The volatility regime
+   Six warning lights are read at the prior daily close: VIX/VIX3M inverted, VIX9D/VIX above 1, SkewDex/VIX below 3, TailDex/SkewDex crowded, VXN/VIX tech stress, and VolDex IV percentile at 90 or more. Two or more lights = STRESSED.
+
+   Why it matters: in stressed regimes sessions are wider and messier. In the research behind this script, a small IB in a stressed regime saw BOTH sides of the IB taken on roughly half of the sessions, far more than in calm conditions. That changes how you should trade an IB break: a break in a stressed, small-IB session is more likely to reverse through the other side.
+
+
+HOW THE ODDS ARE BUILT
+
+- Every past session is rebuilt from 30-minute bars (or 15-minute, in the settings) inside a daily request. This gives years of history whatever your chart has loaded: about 8 years at 30 minutes and about 4 years at 15 minutes.
+- For each past session the script stores: IB size in implied moves, regime, which side broke first, how far each side extended, and where the session closed.
+- Today's odds come from past sessions with the SAME regime and the SAME IB size bucket.
+- If fewer than the minimum number of sessions match (30 by default), the match is widened (size only, then regime only, then all sessions). The table tells you which match was used.
+- Each day's odds only use earlier sessions.
+
+
+WHAT YOU SEE ON THE CHART
+
+- The IB box (grey) with solid lines at the IB high and low, drawn after the IB closes.
+- Dashed extension lines above (blue) and below (orange) at 0.5×, 1×, 1.5× and 2× the IB height.
+- Labels on each extension line:
+  - Before any break: "1st X% · 2nd Y%". X = how often matching sessions reached this level when this side broke first. Y = how often they reached it as the second side, after breaking the other side first.
+  - After the first break: each side shows the odds that apply to it (first side or second side).
+  - A ✓ and a solid line mean the level has been touched today.
+
+
+THE TABLE
+
+Flags at prior close - warning lights and regime (CALM / STRESSED).
+Implied 1-day move - the expected move in % and the index used.
+IB size - in points, in implied moves, and its bucket. Amber = SMALL.
+Size cut-offs - the small / large boundaries (live terciles or fixed).
+Matched on / Matched sessions - which match was used and how many sessions are in it. Check this first: a small n means less reliable odds.
+IB broken - how often at least one side of the IB was broken after the IB period.
+Both sides taken - how often both the IB high and the IB low were broken.
+1st break with IB direction - how often the first break went the same way as the first hour (open to IB close).
+1st break holds to the close - how often the session closed beyond the side that broke first.
+Close back inside IB - how often the session closed back inside the IB.
+Median 1st-break extension - the typical size of the first-side move, in multiples of the IB.
+Reach k× IB (1st / 2nd side) - how often each extension was reached by the first and the second side.
+
+Green shading = 65% or more. Red shading = 35% or less.
+
+
+HOW TO USE IT (A SIMPLE ROUTINE)
+
+1. Before 10:30: note the regime and the implied move.
+2. At 10:30: read the IB size bucket.
+   - SMALL IB + STRESSED: expect range expansion and a real chance of both sides being taken. Be careful chasing the first break, and consider that a failed break may run to the other side.
+   - LARGE IB + CALM: expansion is less likely. Breakouts more often stall near the 0.5× extension, and closing back inside the IB is more common.
+3. After the first break: use the label odds as a guide for targets. If the 1× extension shows 30%, it is a stretch target, not a base case.
+4. Check "1st break holds to the close" before holding a breakout trade into the afternoon.
+
+
+INPUTS AND SETTINGS
+
+Sessions
+- Timezone, regular session (09:30-16:00) and initial balance window (09:30-10:30). Change the IB window for a 30-minute IB, for example.
+
+Volatility
+- Implied-move index: Auto (VXN for NQ, VIX otherwise) or a custom symbol.
+- Stressed = at least this many flags (2 by default).
+- Symbols and thresholds for the six warning lights, and the IV percentile lookback.
+
+Matching
+- IB size buckets: live terciles (default) or fixed cut-offs.
+- Match regime and / or IB size.
+- Minimum matching sessions before the match is widened.
+- History resolution: 30 minutes (default, longer history) or 15 minutes (more precise, shorter history).
+
+Levels
+- The four extension multiples (0.5, 1, 1.5, 2 by default).
+- Number of past sessions to keep drawn.
+- Colours of the IB, the extensions and the IB fill.
+
+Table
+- Light (default) or Dark theme, show/hide, position and text size.
+
+
+GOOD TO KNOW
+
+- Use it on an intraday chart (1-5 minutes works well) of an index future with extended hours, for example NQ1! or ES1!.
+- Nothing is drawn until the IB period ends.
+- At 30-minute history resolution, if both sides break inside the same 30-minute bar the first side is unknown; that is counted as "same bar".
+- Odds are calculated for the most recent sessions only (it is the heaviest part of the script), so older sessions on the chart show "—" in their labels.
+- If a value shows "—", one of the symbols is not available on your data plan.
+- Past behaviour does not guarantee future results. The odds describe how similar sessions behaved historically. They are not predictions and not trade recommendations.
+
+This script is for education and research. It is not financial advice.
