@@ -200,6 +200,10 @@ f_line(float y, int t0, int t1, color c, string st, string txt, int w) =>
             label.new(t1, y, txt, xloc = xloc.bar_time, style = label.style_label_left, color = color.new(c, 100), textcolor = c, size = size.tiny)
     ln
 
+// label text: name and distance from the open in points
+f_lt(string name, float d) =>
+    na(d) ? name : name + "  " + (d >= 0 ? "+" : "") + str.tostring(d, format.mintick)
+
 f_drawTF(array<float> h, string tf, string name, array<line> keepL, array<label> keepB) =>
     for l in keepL
         line.delete(l)
@@ -215,26 +219,27 @@ f_drawTF(array<float> h, string tf, string name, array<line> keepL, array<label>
         t0 = time
         tEnd = time_close(tf)
         t1 = na(tEnd) or tEnd <= t0 ? t0 + timeframe.in_seconds(tf) * 1000 : tEnd
-        array.push(keepL, f_line(O, t0, t1, c_open, line.style_dotted, name + " open", 1))
+        array.push(keepL, f_line(O, t0, t1, c_open, line.style_dotted, name + " open " + str.tostring(O, format.mintick), 1))
         mM = f_g(h, 4) * f
         mD = f_g(h, 5) * f
-        array.push(keepL, f_line(O + mM, t0, t1, c_man, line.style_solid, name + " manip ↑", 1))
-        array.push(keepL, f_line(O - mM, t0, t1, c_man, line.style_solid, name + " manip ↓", 1))
-        array.push(keepL, f_line(O + mD, t0, t1, c_dist, line.style_solid, name + " dist ↑", 2))
-        array.push(keepL, f_line(O - mD, t0, t1, c_dist, line.style_solid, name + " dist ↓", 2))
+        array.push(keepL, f_line(O + mM, t0, t1, c_man, line.style_solid, f_lt(name + " manip ↑ median", mM), 1))
+        array.push(keepL, f_line(O - mM, t0, t1, c_man, line.style_solid, f_lt(name + " manip ↓ median", -mM), 1))
+        array.push(keepL, f_line(O + mD, t0, t1, c_dist, line.style_solid, f_lt(name + " dist ↑ median", mD), 2))
+        array.push(keepL, f_line(O - mD, t0, t1, c_dist, line.style_solid, f_lt(name + " dist ↓ median", -mD), 2))
         if show_q
             for k = 6 to 9
                 y = f_g(h, k) * f
                 col = k <= 7 ? c_man : c_dist
-                array.push(keepL, f_line(O + y, t0, t1, color.new(col, 40), line.style_dashed, "", 1))
-                array.push(keepL, f_line(O - y, t0, t1, color.new(col, 40), line.style_dashed, "", 1))
+                nm = name + (k <= 7 ? " manip " : " dist ") + str.tostring(k % 2 == 0 ? q_lo : q_hi, "0") + "%"
+                array.push(keepL, f_line(O + y, t0, t1, color.new(col, 40), line.style_dashed, f_lt(nm + " ↑", y), 1))
+                array.push(keepL, f_line(O - y, t0, t1, color.new(col, 40), line.style_dashed, f_lt(nm + " ↓", -y), 1))
         if show_raw
             rM = f_g(h, 14)
             rD = f_g(h, 15)
-            array.push(keepL, f_line(O + rM, t0, t1, color.new(c_man, 50), line.style_dotted, "raw", 1))
-            array.push(keepL, f_line(O - rM, t0, t1, color.new(c_man, 50), line.style_dotted, "raw", 1))
-            array.push(keepL, f_line(O + rD, t0, t1, color.new(c_dist, 50), line.style_dotted, "raw", 1))
-            array.push(keepL, f_line(O - rD, t0, t1, color.new(c_dist, 50), line.style_dotted, "raw", 1))
+            array.push(keepL, f_line(O + rM, t0, t1, color.new(c_man, 50), line.style_dotted, f_lt(name + " raw manip ↑", rM), 1))
+            array.push(keepL, f_line(O - rM, t0, t1, color.new(c_man, 50), line.style_dotted, f_lt(name + " raw manip ↓", -rM), 1))
+            array.push(keepL, f_line(O + rD, t0, t1, color.new(c_dist, 50), line.style_dotted, f_lt(name + " raw dist ↑", rD), 1))
+            array.push(keepL, f_line(O - rD, t0, t1, color.new(c_dist, 50), line.style_dotted, f_lt(name + " raw dist ↓", -rD), 1))
     nL1 = array.size(label.all)
     if nL1 > nL0
         for i = nL0 to nL1 - 1

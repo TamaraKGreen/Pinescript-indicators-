@@ -259,6 +259,10 @@ f_line(float y, int t0, int t1, color c, string st, string txt, int w) =>
             label.new(t1, y, txt, xloc = xloc.bar_time, style = label.style_label_left, color = color.new(c, 100), textcolor = c, size = size.tiny)
     true
 
+// label text: name and distance from the open in points
+f_lt(string name, float d) =>
+    na(d) ? name : name + "  " + (d >= 0 ? "+" : "") + str.tostring(d, format.mintick)
+
 var array<label> sessLabs = array.new<label>()
 var float s_open = na
 if sStartBar
@@ -273,26 +277,27 @@ if sStartBar
         f = O * vol / 100
         t0 = time
         t1 = t0 + sDur * 60 * 1000
-        f_line(O, t0, t1, c_open, line.style_dotted, "session open", 1)
+        f_line(O, t0, t1, c_open, line.style_dotted, "session open " + str.tostring(O, format.mintick), 1)
         mM = f_h(4) * f
         mD = f_h(5) * f
-        f_line(O + mM, t0, t1, c_man, line.style_solid, "manip ↑", 1)
-        f_line(O - mM, t0, t1, c_man, line.style_solid, "manip ↓", 1)
-        f_line(O + mD, t0, t1, c_dist, line.style_solid, "dist ↑", 2)
-        f_line(O - mD, t0, t1, c_dist, line.style_solid, "dist ↓", 2)
+        f_line(O + mM, t0, t1, c_man, line.style_solid, f_lt("manip ↑ median", mM), 1)
+        f_line(O - mM, t0, t1, c_man, line.style_solid, f_lt("manip ↓ median", -mM), 1)
+        f_line(O + mD, t0, t1, c_dist, line.style_solid, f_lt("dist ↑ median", mD), 2)
+        f_line(O - mD, t0, t1, c_dist, line.style_solid, f_lt("dist ↓ median", -mD), 2)
         if show_q
             for k = 6 to 9
                 y = f_h(k) * f
                 col = k <= 7 ? c_man : c_dist
-                f_line(O + y, t0, t1, color.new(col, 40), line.style_dashed, "", 1)
-                f_line(O - y, t0, t1, color.new(col, 40), line.style_dashed, "", 1)
+                nm = (k <= 7 ? "manip " : "dist ") + str.tostring(k % 2 == 0 ? q_lo : q_hi, "0") + "%"
+                f_line(O + y, t0, t1, color.new(col, 40), line.style_dashed, f_lt(nm + " ↑", y), 1)
+                f_line(O - y, t0, t1, color.new(col, 40), line.style_dashed, f_lt(nm + " ↓", -y), 1)
         if show_raw
             rM = f_h(14)
             rD = f_h(15)
-            f_line(O + rM, t0, t1, color.new(c_man, 50), line.style_dotted, "raw", 1)
-            f_line(O - rM, t0, t1, color.new(c_man, 50), line.style_dotted, "raw", 1)
-            f_line(O + rD, t0, t1, color.new(c_dist, 50), line.style_dotted, "raw", 1)
-            f_line(O - rD, t0, t1, color.new(c_dist, 50), line.style_dotted, "raw", 1)
+            f_line(O + rM, t0, t1, color.new(c_man, 50), line.style_dotted, f_lt("raw manip ↑", rM), 1)
+            f_line(O - rM, t0, t1, color.new(c_man, 50), line.style_dotted, f_lt("raw manip ↓", -rM), 1)
+            f_line(O + rD, t0, t1, color.new(c_dist, 50), line.style_dotted, f_lt("raw dist ↑", rD), 1)
+            f_line(O - rD, t0, t1, color.new(c_dist, 50), line.style_dotted, f_lt("raw dist ↓", -rD), 1)
     nL1 = array.size(label.all)
     if nL1 > nL0
         for i = nL0 to nL1 - 1
