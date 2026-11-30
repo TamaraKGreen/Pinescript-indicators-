@@ -3,7 +3,7 @@
 
 //@version=6
 indicator("OHLC StatMap - Volatility Regime (Multi-Timeframe)", shorttitle = "StatMap Vol", overlay = true, max_bars_back = 5000,
-     max_lines_count = 500, max_labels_count = 500)
+     max_lines_count = 500, max_labels_count = 500, max_boxes_count = 100)
 
 // The OHLC StatMap, adjusted for volatility. For every candle of each selected timeframe:
 //   bullish candle (close > open): manipulation = open - low, distribution = high - open
@@ -49,6 +49,10 @@ show_lbl = input.bool(true, "Show labels", group = g_LV)
 c_open  = input.color(#808080, "Open", group = g_LV)
 c_man   = input.color(#9c27b0, "Manipulation", group = g_LV)
 c_dist  = input.color(#2962ff, "Distribution", group = g_LV)
+show_shade = input.bool(true, "Shade between mean and median", group = g_LV)
+c_shM   = input.color(color.new(#9c27b0, 90), "Manipulation shading", group = g_LV)
+c_shD   = input.color(color.new(#2962ff, 90), "Distribution shading", group = g_LV)
+proj_off = input.int(24, "Extend lines beyond the current bar (bars)", minval = 0, group = g_LV)
 
 var g_TAB = "========= Table =========="
 theme      = input.string("Light", "Theme", options = ["Light", "Dark"], group = g_TAB)
@@ -78,9 +82,10 @@ f_bucket(float r) =>
 //  0 candle open, 1 vol at open, 2 regime bucket, 3 n used, 4 median manipulation (u), 5 median distribution (u),
 //  6-7 manipulation quantiles lo / hi (u), 8-9 distribution quantiles lo / hi (u),
 //  10 % closes above +manip, 11 % below -manip, 12 % above +dist, 13 % below -dist, 14 unadjusted median manip (pts),
-//  15 unadjusted median dist (pts), 16 % bullish, 17 VIX/VIX3M at open, 18 1 if the regime match was widened
+//  15 unadjusted median dist (pts), 16 % bullish, 17 VIX/VIX3M at open, 18 1 if the regime match was widened,
+//  19 mean manipulation (u), 20 mean distribution (u)
 // (u = implied-move units: distance / open / (vol / 100))
-OUT_N = 19
+OUT_N = 21
 
 f_tfHist(bool htf, string tf) =>
     var array<float> mu = array.new<float>()
@@ -156,6 +161,8 @@ f_tfHist(bool htf, string tf) =>
             array.set(out, 13, 100.0 * bD / n)
             array.set(out, 16, 100.0 * bull / n)
             array.set(out, 18, useAll ? 1 : 0)
+            array.set(out, 19, array.avg(m1))
+            array.set(out, 20, array.avg(d1))
         if array.size(rm) > 0
             array.set(out, 14, array.median(rm))
             array.set(out, 15, array.median(rd))
@@ -192,58 +199,76 @@ f_g(array<float> h, int i) =>
 // ===================================================================================================================
 // Drawing - the current candle of each timeframe
 // ===================================================================================================================
-f_line(float y, int t0, int t1, color c, string st, string txt, int w) =>
-    line ln = na
+// drawings for the current candle of each timeframe (bar_index based: from the candle's first bar to the current bar,
+// plus `proj_off` bars on the live bar)
+f_line(float y, int x0, color c, string st, string txt, int w, array<line> keepL, array<label> keepB) =>
     if not na(y)
-        ln := line.new(t0, y, t1, y, xloc = xloc.bar_time, color = c, style = st, width = w)
+        array.push(keepL, line.new(x0, y, x0 + 1, y, color = c, style = st, width = w))
         if show_lbl and txt != ""
-            label.new(t1, y, txt, xloc = xloc.bar_time, style = label.style_label_left, color = color.new(c, 100), textcolor = c, size = size.tiny)
-    ln
+            array.push(keepB, label.new(x0 + 1, y, txt, style = label.style_label_left, color = color.new(c, 100), textcolor = c, size = size.tiny))
+    true
+
+f_box(float y1, float y2, int x0, color c, array<box> keepX) =>
+    if show_shade and not na(y1) and not na(y2)
+        array.push(keepX, box.new(x0, math.max(y1, y2), x0 + 1, math.min(y1, y2), bgcolor = c, border_color = na))
+    true
 
 // label text: name and distance from the open in points
 f_lt(string name, float d) =>
     na(d) ? name : name + "  " + (d >= 0 ? "+" : "") + str.tostring(d, format.mintick)
 
-f_drawTF(array<float> h, string tf, string name, array<line> keepL, array<label> keepB) =>
+f_drawTF(array<float> h, string name, array<line> keepL, array<label> keepB, array<box> keepX) =>
     for l in keepL
         line.delete(l)
     for b in keepB
         label.delete(b)
+    for x in keepX
+        box.delete(x)
     array.clear(keepL)
     array.clear(keepB)
-    nL0 = array.size(label.all)
+    array.clear(keepX)
     O = f_g(h, 0)
     vol = f_g(h, 1)
     if not na(O) and not na(vol) and not na(f_g(h, 4))
         f = O * vol / 100
-        t0 = time
-        tEnd = time_close(tf)
-        t1 = na(tEnd) or tEnd <= t0 ? t0 + timeframe.in_seconds(tf) * 1000 : tEnd
-        array.push(keepL, f_line(O, t0, t1, c_open, line.style_dotted, name + " open " + str.tostring(O, format.mintick), 1))
+        x0 = bar_index
+        f_line(O, x0, c_open, line.style_dotted, name + " open " + str.tostring(O, format.mintick), 1, keepL, keepB)
         mM = f_g(h, 4) * f
         mD = f_g(h, 5) * f
-        array.push(keepL, f_line(O + mM, t0, t1, c_man, line.style_solid, f_lt(name + " manip ↑ median", mM), 1))
-        array.push(keepL, f_line(O - mM, t0, t1, c_man, line.style_solid, f_lt(name + " manip ↓ median", -mM), 1))
-        array.push(keepL, f_line(O + mD, t0, t1, c_dist, line.style_solid, f_lt(name + " dist ↑ median", mD), 2))
-        array.push(keepL, f_line(O - mD, t0, t1, c_dist, line.style_solid, f_lt(name + " dist ↓ median", -mD), 2))
+        aM = f_g(h, 19) * f
+        aD = f_g(h, 20) * f
+        f_box(O + mM, O + aM, x0, c_shM, keepX)
+        f_box(O - mM, O - aM, x0, c_shM, keepX)
+        f_box(O + mD, O + aD, x0, c_shD, keepX)
+        f_box(O - mD, O - aD, x0, c_shD, keepX)
+        f_line(O + mM, x0, c_man, line.style_solid, f_lt(name + " manip ↑ median", mM), 1, keepL, keepB)
+        f_line(O - mM, x0, c_man, line.style_solid, f_lt(name + " manip ↓ median", -mM), 1, keepL, keepB)
+        f_line(O + mD, x0, c_dist, line.style_solid, f_lt(name + " dist ↑ median", mD), 2, keepL, keepB)
+        f_line(O - mD, x0, c_dist, line.style_solid, f_lt(name + " dist ↓ median", -mD), 2, keepL, keepB)
         if show_q
             for k = 6 to 9
                 y = f_g(h, k) * f
                 col = k <= 7 ? c_man : c_dist
                 nm = name + (k <= 7 ? " manip " : " dist ") + str.tostring(k % 2 == 0 ? q_lo : q_hi, "0") + "%"
-                array.push(keepL, f_line(O + y, t0, t1, color.new(col, 40), line.style_dashed, f_lt(nm + " ↑", y), 1))
-                array.push(keepL, f_line(O - y, t0, t1, color.new(col, 40), line.style_dashed, f_lt(nm + " ↓", -y), 1))
+                f_line(O + y, x0, color.new(col, 40), line.style_dashed, f_lt(nm + " ↑", y), 1, keepL, keepB)
+                f_line(O - y, x0, color.new(col, 40), line.style_dashed, f_lt(nm + " ↓", -y), 1, keepL, keepB)
         if show_raw
             rM = f_g(h, 14)
             rD = f_g(h, 15)
-            array.push(keepL, f_line(O + rM, t0, t1, color.new(c_man, 50), line.style_dotted, f_lt(name + " raw manip ↑", rM), 1))
-            array.push(keepL, f_line(O - rM, t0, t1, color.new(c_man, 50), line.style_dotted, f_lt(name + " raw manip ↓", -rM), 1))
-            array.push(keepL, f_line(O + rD, t0, t1, color.new(c_dist, 50), line.style_dotted, f_lt(name + " raw dist ↑", rD), 1))
-            array.push(keepL, f_line(O - rD, t0, t1, color.new(c_dist, 50), line.style_dotted, f_lt(name + " raw dist ↓", -rD), 1))
-    nL1 = array.size(label.all)
-    if nL1 > nL0
-        for i = nL0 to nL1 - 1
-            array.push(keepB, array.get(label.all, i))
+            f_line(O + rM, x0, color.new(c_man, 50), line.style_dotted, f_lt(name + " raw manip ↑", rM), 1, keepL, keepB)
+            f_line(O - rM, x0, color.new(c_man, 50), line.style_dotted, f_lt(name + " raw manip ↓", -rM), 1, keepL, keepB)
+            f_line(O + rD, x0, color.new(c_dist, 50), line.style_dotted, f_lt(name + " raw dist ↑", rD), 1, keepL, keepB)
+            f_line(O - rD, x0, color.new(c_dist, 50), line.style_dotted, f_lt(name + " raw dist ↓", -rD), 1, keepL, keepB)
+    true
+
+f_extend(array<line> keepL, array<label> keepB, array<box> keepX) =>
+    xr = bar_index + (barstate.islast ? proj_off : 0)
+    for l in keepL
+        line.set_x2(l, xr)
+    for b in keepB
+        label.set_x(b, xr)
+    for x in keepX
+        box.set_right(x, xr)
     true
 
 var array<line> L1 = array.new<line>()
@@ -254,14 +279,22 @@ var array<label> B1 = array.new<label>()
 var array<label> B2 = array.new<label>()
 var array<label> B3 = array.new<label>()
 var array<label> B4 = array.new<label>()
+var array<box> X1 = array.new<box>()
+var array<box> X2 = array.new<box>()
+var array<box> X3 = array.new<box>()
+var array<box> X4 = array.new<box>()
 if tf1 != "" and timeframe.change(tf1)
-    f_drawTF(h1, tf1, tf1_in, L1, B1)
+    f_drawTF(h1, tf1_in, L1, B1, X1)
 if tf2 != "" and timeframe.change(tf2)
-    f_drawTF(h2, tf2, tf2_in, L2, B2)
+    f_drawTF(h2, tf2_in, L2, B2, X2)
 if tf3 != "" and timeframe.change(tf3)
-    f_drawTF(h3, tf3, tf3_in, L3, B3)
+    f_drawTF(h3, tf3_in, L3, B3, X3)
 if tf4 != "" and timeframe.change(tf4)
-    f_drawTF(h4, tf4, tf4_in, L4, B4)
+    f_drawTF(h4, tf4_in, L4, B4, X4)
+f_extend(L1, B1, X1)
+f_extend(L2, B2, X2)
+f_extend(L3, B3, X3)
+f_extend(L4, B4, X4)
 
 // ===================================================================================================================
 // Table

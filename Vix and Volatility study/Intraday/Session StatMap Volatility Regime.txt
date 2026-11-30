@@ -3,7 +3,7 @@
 
 //@version=6
 indicator("Session StatMap - Volatility Regime (live stats)", shorttitle = "Session StatMap Vol", overlay = true, max_bars_back = 5000,
-     max_lines_count = 500, max_labels_count = 500)
+     max_lines_count = 500, max_labels_count = 500, max_boxes_count = 500)
 
 // The Session Based StatMap, adjusted for volatility. For each session (New York RTH, New York futures, London, Asia,
 // midnight to 5pm or custom):
@@ -61,6 +61,10 @@ show_lbl = input.bool(true, "Show labels", group = g_LV)
 c_open  = input.color(#808080, "Open", group = g_LV)
 c_man   = input.color(#9c27b0, "Manipulation", group = g_LV)
 c_dist  = input.color(#2962ff, "Distribution", group = g_LV)
+show_shade = input.bool(true, "Shade between mean and median", group = g_LV)
+c_shM   = input.color(color.new(#9c27b0, 90), "Manipulation shading", group = g_LV)
+c_shD   = input.color(color.new(#2962ff, 90), "Distribution shading", group = g_LV)
+proj_off = input.int(24, "Extend lines beyond the current bar (bars)", minval = 0, group = g_LV)
 
 var g_TAB = "========= Table =========="
 theme      = input.string("Light", "Theme", options = ["Light", "Dark"], group = g_TAB)
@@ -131,8 +135,9 @@ f_regime(int fl) =>
 //  0 vol at the prior close, 1 regime today, 2 flags today, 3 n used, 4 median manipulation (u), 5 median distribution (u),
 //  6-7 manipulation quantiles lo / hi (u), 8-9 distribution quantiles lo / hi (u), 10 % closes above +manip,
 //  11 % below -manip, 12 % above +dist, 13 % below -dist, 14 unadjusted median manip (pts), 15 unadjusted median dist (pts),
-//  16 % bullish, 17 1 if the regime match was widened, 18 sessions in history, 19 first session time
-OUT_N = 20
+//  16 % bullish, 17 1 if the regime match was widened, 18 sessions in history, 19 first session time,
+//  20 mean manipulation (u), 21 mean distribution (u)
+OUT_N = 22
 
 f_history() =>
     var array<float> mu = array.new<float>()
@@ -202,6 +207,8 @@ f_history() =>
             array.set(out, 13, 100.0 * bD / n)
             array.set(out, 16, 100.0 * bull / n)
             array.set(out, 17, useAll ? 1 : 0)
+            array.set(out, 20, array.avg(m1))
+            array.set(out, 21, array.avg(d1))
         if array.size(rm) > 0
             array.set(out, 14, array.median(rm))
             array.set(out, 15, array.median(rd))
@@ -252,60 +259,84 @@ barMin = hour(time, tz) * 60 + minute(time, tz)
 inS    = f_inSess(barMin)
 sStartBar = inS and not inS[1]
 
-f_line(float y, int t0, int t1, color c, string st, string txt, int w) =>
-    if not na(y)
-        line.new(t0, y, t1, y, xloc = xloc.bar_time, color = c, style = st, width = w)
-        if show_lbl and txt != ""
-            label.new(t1, y, txt, xloc = xloc.bar_time, style = label.style_label_left, color = color.new(c, 100), textcolor = c, size = size.tiny)
-    true
+// drawings of the current session (bar_index based: from the session start to the current bar, plus `proj_off` bars
+// on the live bar; past sessions freeze at their last bar)
+var array<line>  sL = array.new<line>()
+var array<label> sB = array.new<label>()
+var array<box>   sX = array.new<box>()
 
 // label text: name and distance from the open in points
 f_lt(string name, float d) =>
     na(d) ? name : name + "  " + (d >= 0 ? "+" : "") + str.tostring(d, format.mintick)
 
-var array<label> sessLabs = array.new<label>()
+f_line(float y, int x0, color c, string st, string txt, int w) =>
+    if not na(y)
+        array.push(sL, line.new(x0, y, x0 + 1, y, color = c, style = st, width = w))
+        if show_lbl and txt != ""
+            array.push(sB, label.new(x0 + 1, y, txt, style = label.style_label_left, color = color.new(c, 100), textcolor = c, size = size.tiny))
+    true
+
+f_box(float y1, float y2, int x0, color c) =>
+    if show_shade and not na(y1) and not na(y2)
+        array.push(sX, box.new(x0, math.max(y1, y2), x0 + 1, math.min(y1, y2), bgcolor = c, border_color = na))
+    true
+
 var float s_open = na
 if sStartBar
     s_open := open
-    for l in sessLabs
+    for l in sB
         label.delete(l)
-    array.clear(sessLabs)
-    nL0 = array.size(label.all)
+    array.clear(sB)
+    array.clear(sL)
+    array.clear(sX)
     vol = f_h(0)
     if not na(vol) and not na(f_h(4))
         O = open
         f = O * vol / 100
-        t0 = time
-        t1 = t0 + sDur * 60 * 1000
-        f_line(O, t0, t1, c_open, line.style_dotted, "session open " + str.tostring(O, format.mintick), 1)
+        x0 = bar_index
+        f_line(O, x0, c_open, line.style_dotted, "session open " + str.tostring(O, format.mintick), 1)
         mM = f_h(4) * f
         mD = f_h(5) * f
-        f_line(O + mM, t0, t1, c_man, line.style_solid, f_lt("manip ↑ median", mM), 1)
-        f_line(O - mM, t0, t1, c_man, line.style_solid, f_lt("manip ↓ median", -mM), 1)
-        f_line(O + mD, t0, t1, c_dist, line.style_solid, f_lt("dist ↑ median", mD), 2)
-        f_line(O - mD, t0, t1, c_dist, line.style_solid, f_lt("dist ↓ median", -mD), 2)
+        aM = f_h(20) * f
+        aD = f_h(21) * f
+        f_box(O + mM, O + aM, x0, c_shM)
+        f_box(O - mM, O - aM, x0, c_shM)
+        f_box(O + mD, O + aD, x0, c_shD)
+        f_box(O - mD, O - aD, x0, c_shD)
+        f_line(O + mM, x0, c_man, line.style_solid, f_lt("manip ↑ median", mM), 1)
+        f_line(O - mM, x0, c_man, line.style_solid, f_lt("manip ↓ median", -mM), 1)
+        f_line(O + mD, x0, c_dist, line.style_solid, f_lt("dist ↑ median", mD), 2)
+        f_line(O - mD, x0, c_dist, line.style_solid, f_lt("dist ↓ median", -mD), 2)
         if show_q
             for k = 6 to 9
                 y = f_h(k) * f
                 col = k <= 7 ? c_man : c_dist
                 nm = (k <= 7 ? "manip " : "dist ") + str.tostring(k % 2 == 0 ? q_lo : q_hi, "0") + "%"
-                f_line(O + y, t0, t1, color.new(col, 40), line.style_dashed, f_lt(nm + " ↑", y), 1)
-                f_line(O - y, t0, t1, color.new(col, 40), line.style_dashed, f_lt(nm + " ↓", -y), 1)
+                f_line(O + y, x0, color.new(col, 40), line.style_dashed, f_lt(nm + " ↑", y), 1)
+                f_line(O - y, x0, color.new(col, 40), line.style_dashed, f_lt(nm + " ↓", -y), 1)
         if show_raw
             rM = f_h(14)
             rD = f_h(15)
-            f_line(O + rM, t0, t1, color.new(c_man, 50), line.style_dotted, f_lt("raw manip ↑", rM), 1)
-            f_line(O - rM, t0, t1, color.new(c_man, 50), line.style_dotted, f_lt("raw manip ↓", -rM), 1)
-            f_line(O + rD, t0, t1, color.new(c_dist, 50), line.style_dotted, f_lt("raw dist ↑", rD), 1)
-            f_line(O - rD, t0, t1, color.new(c_dist, 50), line.style_dotted, f_lt("raw dist ↓", -rD), 1)
-    nL1 = array.size(label.all)
-    if nL1 > nL0
-        for i = nL0 to nL1 - 1
-            array.push(sessLabs, array.get(label.all, i))
+            f_line(O + rM, x0, color.new(c_man, 50), line.style_dotted, f_lt("raw manip ↑", rM), 1)
+            f_line(O - rM, x0, color.new(c_man, 50), line.style_dotted, f_lt("raw manip ↓", -rM), 1)
+            f_line(O + rD, x0, color.new(c_dist, 50), line.style_dotted, f_lt("raw dist ↑", rD), 1)
+            f_line(O - rD, x0, color.new(c_dist, 50), line.style_dotted, f_lt("raw dist ↓", -rD), 1)
+
+// extend the current session's drawings while the session is running
+if inS
+    xr = bar_index + (barstate.islast ? proj_off : 0)
+    for l in sL
+        line.set_x2(l, xr)
+    for b in sB
+        label.set_x(b, xr)
+    for x in sX
+        box.set_right(x, xr)
 
 if barstate.islast
     while array.size(line.all) > keep_sess * 18
         line.delete(array.get(line.all, 0))
+    while array.size(box.all) > keep_sess * 4
+        box.delete(array.get(box.all, 0))
 
 // ===================================================================================================================
 // Table
