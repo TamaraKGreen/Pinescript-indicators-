@@ -1,0 +1,341 @@
+// This Pine Script™ code is subject to the terms of the Mozilla Public License 2.0 at https://mozilla.org/MPL/2.0/
+// © notprofessorgreen
+
+//@version=6
+indicator("OHLC StatMap - Volatility Regime (Multi-Timeframe)", shorttitle = "StatMap Vol", overlay = true, max_bars_back = 5000,
+     max_lines_count = 500, max_labels_count = 500)
+
+// The OHLC StatMap, adjusted for volatility. For every candle of each selected timeframe:
+//   bullish candle (close > open): manipulation = open - low, distribution = high - open
+//   bearish candle:                manipulation = high - open, distribution = open - low
+// Original StatMap: medians / quantiles of those distances in POINTS over the last N candles.
+// This version:
+// - measures each distance in implied moves (distance / open / (vol index / 100) at the candle's open), so a quiet
+//   period and a panicky one are on the same scale, then converts back to points with the CURRENT vol index;
+// - only uses past candles from the same regime (VIX/VIX3M at the candle's open: calm / normal / stressed), widening
+//   to all candles when fewer than the minimum match;
+// - runs inside each timeframe's own request.security() over its full history, so the sample does not depend on the
+//   bars loaded on your chart. Each candle's levels use only earlier candles.
+// The unadjusted (original) levels can be drawn alongside for comparison.
+
+// ===================================================================================================================
+// Inputs
+// ===================================================================================================================
+var g_TF = "========= Timeframes =========="
+tf1_in = input.string("4H", "Timeframe 1", options = ["None", "1H", "4H", "1D", "1W", "1M"], group = g_TF)
+tf2_in = input.string("1D", "Timeframe 2", options = ["None", "1H", "4H", "1D", "1W", "1M"], group = g_TF)
+tf3_in = input.string("None", "Timeframe 3", options = ["None", "1H", "4H", "1D", "1W", "1M"], group = g_TF)
+tf4_in = input.string("None", "Timeframe 4", options = ["None", "1H", "4H", "1D", "1W", "1M"], group = g_TF)
+lookback = input.int(250, "Matched candles used (most recent)", minval = 20, maxval = 2000, group = g_TF,
+     tooltip = "Because distances are scaled by volatility, a longer sample than the original 60 candles stays relevant.")
+raw_n   = input.int(60, "Unadjusted comparison: last N candles", minval = 5, maxval = 500, group = g_TF)
+min_n   = input.int(30, "Min matched candles (else use all regimes)", minval = 5, group = g_TF)
+
+var g_VOL = "========= Volatility =========="
+vol_mode   = input.string("Auto (VXN for NQ, VIX otherwise)", "Volatility index", options = ["Auto (VXN for NQ, VIX otherwise)", "Custom"], group = g_VOL)
+vol_custom = input.symbol("CBOE:VXN", "Custom index", group = g_VOL)
+s_vix   = input.symbol("CBOE:VIX",   "VIX",   group = g_VOL)
+s_vix3m = input.symbol("CBOE:VIX3M", "VIX3M", group = g_VOL)
+s_vxn   = input.symbol("CBOE:VXN",   "VXN",   group = g_VOL)
+t_calm  = input.float(0.90, "Calm: VIX/VIX3M below", step = 0.01, group = g_VOL)
+t_str   = input.float(1.00, "Stressed: VIX/VIX3M at or above", step = 0.01, group = g_VOL)
+
+var g_LV = "========= Levels =========="
+q_lo  = input.float(25, "Lower quantile (%)", minval = 0, maxval = 100, step = 5, group = g_LV)
+q_hi  = input.float(75, "Upper quantile (%)", minval = 0, maxval = 100, step = 5, group = g_LV)
+show_q   = input.bool(true, "Show quantile levels", group = g_LV)
+show_raw = input.bool(false, "Show unadjusted (original) median levels, dotted", group = g_LV)
+show_lbl = input.bool(true, "Show labels", group = g_LV)
+c_open  = input.color(#808080, "Open", group = g_LV)
+c_man   = input.color(#9c27b0, "Manipulation", group = g_LV)
+c_dist  = input.color(#2962ff, "Distribution", group = g_LV)
+
+var g_TAB = "========= Table =========="
+theme      = input.string("Light", "Theme", options = ["Light", "Dark"], group = g_TAB)
+show_table = input.bool(true, "Show table", group = g_TAB)
+tab_pos    = input.string("Bottom Right", "Position", options = ["Top Right", "Top Center", "Top Left", "Middle Right", "Middle Left",
+     "Bottom Right", "Bottom Center", "Bottom Left"], group = g_TAB)
+tab_size   = input.string("Small", "Text size", options = ["Tiny", "Small", "Normal", "Large"], group = g_TAB)
+
+// ===================================================================================================================
+// Helpers
+// ===================================================================================================================
+f_tf(string s) =>
+    s == "1H" ? "60" : s == "4H" ? "240" : s == "1D" ? "D" : s == "1W" ? "W" : s == "1M" ? "M" : ""
+
+isNQ = syminfo.root == "NQ" or syminfo.root == "MNQ"
+vol_symbol = vol_mode == "Custom" ? vol_custom : isNQ ? s_vxn : s_vix
+
+// latest COMPLETED daily close as of `ref` (used for intraday and daily candles)
+f_asof(string sym, int ref) =>
+    [c0, tc0, c1] = request.security(sym, "D", [close, time_close, close[1]], lookahead = barmerge.lookahead_on, ignore_invalid_symbol = true)
+    ref >= tc0 ? c0 : c1
+
+f_bucket(float r) =>
+    na(r) ? -1 : r < t_calm ? 0 : r >= t_str ? 2 : 1
+
+// Output for the candle being evaluated (from EARLIER candles only):
+//  0 candle open, 1 vol at open, 2 regime bucket, 3 n used, 4 median manipulation (u), 5 median distribution (u),
+//  6-7 manipulation quantiles lo / hi (u), 8-9 distribution quantiles lo / hi (u),
+//  10 % closes above +manip, 11 % below -manip, 12 % above +dist, 13 % below -dist, 14 unadjusted median manip (pts),
+//  15 unadjusted median dist (pts), 16 % bullish, 17 VIX/VIX3M at open, 18 1 if the regime match was widened
+// (u = implied-move units: distance / open / (vol / 100))
+OUT_N = 19
+
+f_tfHist(bool htf, string tf) =>
+    var array<float> mu = array.new<float>()
+    var array<float> du = array.new<float>()
+    var array<float> cu = array.new<float>()
+    var array<int>   bk = array.new<int>()
+    var array<float> rm = array.new<float>()
+    var array<float> rd = array.new<float>()
+    out = array.new<float>(OUT_N, na)
+
+    // volatility as of this candle's open: prior completed close (daily for intraday / daily candles, same timeframe for W / M)
+    float vol = na
+    float tr = na
+    if htf
+        vol := request.security(vol_symbol, tf, close[1], lookahead = barmerge.lookahead_on, ignore_invalid_symbol = true)
+        tr := request.security(s_vix, tf, close[1], lookahead = barmerge.lookahead_on, ignore_invalid_symbol = true) /
+             request.security(s_vix3m, tf, close[1], lookahead = barmerge.lookahead_on, ignore_invalid_symbol = true)
+    else
+        vol := f_asof(vol_symbol, time)
+        tr := f_asof(s_vix, time) / f_asof(s_vix3m, time)
+    b = f_bucket(tr)
+    array.set(out, 0, open)
+    array.set(out, 1, vol)
+    array.set(out, 2, b)
+    array.set(out, 17, tr)
+
+    sz = array.size(mu)
+    if sz > 0 and time >= timenow - 12 * timeframe.in_seconds(tf) * 1000
+        // count matches first (newest backwards), widen if too few
+        int nm = 0
+        for i = sz - 1 to 0
+            if array.get(bk, i) == b
+                nm += 1
+            if nm >= lookback
+                break
+        useAll = b < 0 or nm < min_n
+        array<float> m1 = array.new<float>()
+        array<float> d1 = array.new<float>()
+        array<float> c1 = array.new<float>()
+        for i = sz - 1 to 0
+            if useAll or array.get(bk, i) == b
+                array.push(m1, array.get(mu, i))
+                array.push(d1, array.get(du, i))
+                array.push(c1, array.get(cu, i))
+            if array.size(m1) >= lookback
+                break
+        n = array.size(m1)
+        if n > 0
+            medM = array.median(m1)
+            medD = array.median(d1)
+            int aM = 0
+            int bM = 0
+            int aD = 0
+            int bD = 0
+            int bull = 0
+            for i = 0 to n - 1
+                c = array.get(c1, i)
+                aM += c > medM ? 1 : 0
+                bM += c < -medM ? 1 : 0
+                aD += c > medD ? 1 : 0
+                bD += c < -medD ? 1 : 0
+                bull += c > 0 ? 1 : 0
+            array.set(out, 3, n)
+            array.set(out, 4, medM)
+            array.set(out, 5, medD)
+            array.set(out, 6, array.percentile_linear_interpolation(m1, q_lo))
+            array.set(out, 7, array.percentile_linear_interpolation(m1, q_hi))
+            array.set(out, 8, array.percentile_linear_interpolation(d1, q_lo))
+            array.set(out, 9, array.percentile_linear_interpolation(d1, q_hi))
+            array.set(out, 10, 100.0 * aM / n)
+            array.set(out, 11, 100.0 * bM / n)
+            array.set(out, 12, 100.0 * aD / n)
+            array.set(out, 13, 100.0 * bD / n)
+            array.set(out, 16, 100.0 * bull / n)
+            array.set(out, 18, useAll ? 1 : 0)
+        if array.size(rm) > 0
+            array.set(out, 14, array.median(rm))
+            array.set(out, 15, array.median(rd))
+
+    // add this candle once it is complete
+    if barstate.isconfirmed and not na(vol) and vol > 0 and open > 0
+        bullC = close > open
+        manip = bullC ? open - low : high - open
+        dist  = bullC ? high - open : open - low
+        f = open * vol / 100
+        array.push(mu, manip / f)
+        array.push(du, dist / f)
+        array.push(cu, (close - open) / f)
+        array.push(bk, b)
+        array.push(rm, manip)
+        array.push(rd, dist)
+        if array.size(rm) > raw_n
+            array.shift(rm)
+            array.shift(rd)
+    out
+
+tf1 = f_tf(tf1_in)
+tf2 = f_tf(tf2_in)
+tf3 = f_tf(tf3_in)
+tf4 = f_tf(tf4_in)
+h1 = tf1 == "" ? array.new<float>(OUT_N, na) : request.security(syminfo.tickerid, tf1, f_tfHist(tf1 == "W" or tf1 == "M", tf1), lookahead = barmerge.lookahead_on)
+h2 = tf2 == "" ? array.new<float>(OUT_N, na) : request.security(syminfo.tickerid, tf2, f_tfHist(tf2 == "W" or tf2 == "M", tf2), lookahead = barmerge.lookahead_on)
+h3 = tf3 == "" ? array.new<float>(OUT_N, na) : request.security(syminfo.tickerid, tf3, f_tfHist(tf3 == "W" or tf3 == "M", tf3), lookahead = barmerge.lookahead_on)
+h4 = tf4 == "" ? array.new<float>(OUT_N, na) : request.security(syminfo.tickerid, tf4, f_tfHist(tf4 == "W" or tf4 == "M", tf4), lookahead = barmerge.lookahead_on)
+
+f_g(array<float> h, int i) =>
+    na(h) ? na : array.get(h, i)
+
+// ===================================================================================================================
+// Drawing - the current candle of each timeframe
+// ===================================================================================================================
+f_line(float y, int t0, int t1, color c, string st, string txt, int w) =>
+    line ln = na
+    if not na(y)
+        ln := line.new(t0, y, t1, y, xloc = xloc.bar_time, color = c, style = st, width = w)
+        if show_lbl and txt != ""
+            label.new(t1, y, txt, xloc = xloc.bar_time, style = label.style_label_left, color = color.new(c, 100), textcolor = c, size = size.tiny)
+    ln
+
+f_drawTF(array<float> h, string tf, string name, array<line> keepL, array<label> keepB) =>
+    for l in keepL
+        line.delete(l)
+    for b in keepB
+        label.delete(b)
+    array.clear(keepL)
+    array.clear(keepB)
+    nL0 = array.size(label.all)
+    O = f_g(h, 0)
+    vol = f_g(h, 1)
+    if not na(O) and not na(vol) and not na(f_g(h, 4))
+        f = O * vol / 100
+        t0 = time
+        tEnd = time_close(tf)
+        t1 = na(tEnd) or tEnd <= t0 ? t0 + timeframe.in_seconds(tf) * 1000 : tEnd
+        array.push(keepL, f_line(O, t0, t1, c_open, line.style_dotted, name + " open", 1))
+        mM = f_g(h, 4) * f
+        mD = f_g(h, 5) * f
+        array.push(keepL, f_line(O + mM, t0, t1, c_man, line.style_solid, name + " manip ↑", 1))
+        array.push(keepL, f_line(O - mM, t0, t1, c_man, line.style_solid, name + " manip ↓", 1))
+        array.push(keepL, f_line(O + mD, t0, t1, c_dist, line.style_solid, name + " dist ↑", 2))
+        array.push(keepL, f_line(O - mD, t0, t1, c_dist, line.style_solid, name + " dist ↓", 2))
+        if show_q
+            for k = 6 to 9
+                y = f_g(h, k) * f
+                col = k <= 7 ? c_man : c_dist
+                array.push(keepL, f_line(O + y, t0, t1, color.new(col, 40), line.style_dashed, "", 1))
+                array.push(keepL, f_line(O - y, t0, t1, color.new(col, 40), line.style_dashed, "", 1))
+        if show_raw
+            rM = f_g(h, 14)
+            rD = f_g(h, 15)
+            array.push(keepL, f_line(O + rM, t0, t1, color.new(c_man, 50), line.style_dotted, "raw", 1))
+            array.push(keepL, f_line(O - rM, t0, t1, color.new(c_man, 50), line.style_dotted, "raw", 1))
+            array.push(keepL, f_line(O + rD, t0, t1, color.new(c_dist, 50), line.style_dotted, "raw", 1))
+            array.push(keepL, f_line(O - rD, t0, t1, color.new(c_dist, 50), line.style_dotted, "raw", 1))
+    nL1 = array.size(label.all)
+    if nL1 > nL0
+        for i = nL0 to nL1 - 1
+            array.push(keepB, array.get(label.all, i))
+    true
+
+var array<line> L1 = array.new<line>()
+var array<line> L2 = array.new<line>()
+var array<line> L3 = array.new<line>()
+var array<line> L4 = array.new<line>()
+var array<label> B1 = array.new<label>()
+var array<label> B2 = array.new<label>()
+var array<label> B3 = array.new<label>()
+var array<label> B4 = array.new<label>()
+if tf1 != "" and timeframe.change(tf1)
+    f_drawTF(h1, tf1, tf1_in, L1, B1)
+if tf2 != "" and timeframe.change(tf2)
+    f_drawTF(h2, tf2, tf2_in, L2, B2)
+if tf3 != "" and timeframe.change(tf3)
+    f_drawTF(h3, tf3, tf3_in, L3, B3)
+if tf4 != "" and timeframe.change(tf4)
+    f_drawTF(h4, tf4, tf4_in, L4, B4)
+
+// ===================================================================================================================
+// Table
+// ===================================================================================================================
+light    = theme == "Light"
+c_bg     = light ? #ffffff : #1e222d
+c_head   = light ? #f2f2f2 : #2a2e39
+c_txt    = light ? #000000 : #ffffff
+c_dim    = light ? #666666 : #9c9c9c
+c_border = light ? #d6d6d6 : #434651
+c_norm   = #089981
+c_warn   = #f7a21b
+c_stress = #f23645
+MONO     = font.family_monospace
+
+f_tpos(p) =>
+    switch p
+        "Top Left"      => position.top_left
+        "Top Center"    => position.top_center
+        "Top Right"     => position.top_right
+        "Middle Right"  => position.middle_right
+        "Middle Left"   => position.middle_left
+        "Bottom Center" => position.bottom_center
+        "Bottom Left"   => position.bottom_left
+        => position.bottom_right
+
+f_tsize(s) =>
+    s == "Tiny" ? size.tiny : s == "Normal" ? size.normal : s == "Large" ? size.large : size.small
+
+var table tbl = table.new(f_tpos(tab_pos), 8, 7, bgcolor = c_bg, border_color = c_border, border_width = 1,
+     frame_color = c_border, frame_width = 1)
+
+f_cell(int c, int r, string txt, color tc, color bg, bool left = false) =>
+    table.cell(tbl, c, r, txt, text_color = tc, bgcolor = bg, text_size = f_tsize(tab_size), text_font_family = MONO,
+         text_halign = left ? text.align_left : text.align_center)
+
+f_p(float x) =>
+    na(x) ? "—" : str.tostring(x, "0") + "%"
+
+f_pts(float x) =>
+    na(x) ? "—" : str.tostring(x, format.mintick)
+
+f_row(int r, string name, array<float> h) =>
+    b = f_g(h, 2)
+    O = f_g(h, 0)
+    vol = f_g(h, 1)
+    f = na(O) or na(vol) ? na : O * vol / 100
+    bName = na(b) or b < 0 ? "n/a" : b == 0 ? "CALM" : b == 2 ? "STRESSED" : "NORMAL"
+    bCol = na(b) or b < 0 ? c_bg : b == 0 ? c_norm : b == 2 ? c_stress : c_warn
+    f_cell(0, r, name, c_txt, c_bg, true)
+    f_cell(1, r, bName + (na(f_g(h, 17)) ? "" : " " + str.tostring(f_g(h, 17), "0.00")), bCol == c_bg ? c_txt : color.white, bCol)
+    f_cell(2, r, na(f_g(h, 3)) ? "—" : str.tostring(f_g(h, 3), "0") + (f_g(h, 18) == 1 ? " (all)" : ""), c_dim, c_bg)
+    f_cell(3, r, f_pts(f_g(h, 4) * f) + "  (raw " + f_pts(f_g(h, 14)) + ")", c_txt, c_bg)
+    f_cell(4, r, f_pts(f_g(h, 5) * f) + "  (raw " + f_pts(f_g(h, 15)) + ")", c_txt, c_bg)
+    f_cell(5, r, f_p(f_g(h, 10)) + " / " + f_p(f_g(h, 11)), c_txt, c_bg)
+    f_cell(6, r, f_p(f_g(h, 12)) + " / " + f_p(f_g(h, 13)), c_txt, c_bg)
+    f_cell(7, r, f_p(f_g(h, 16)), c_txt, c_bg)
+    true
+
+if barstate.islast and show_table
+    table.merge_cells(tbl, 0, 0, 7, 0)
+    f_cell(0, 0, "STATMAP · VOLATILITY REGIME · " + syminfo.ticker + " · scaled by " + str.replace_all(str.replace_all(vol_symbol, "CBOE:", ""), "NASDAQ:", ""),
+         c_txt, c_head, true)
+    hdr = array.from("TF", "REGIME (VIX/VIX3M)", "n", "MANIP (adj vs raw)", "DIST (adj vs raw)", "CLOSE >+M / <-M", "CLOSE >+D / <-D", "BULL")
+    for c = 0 to 7
+        f_cell(c, 1, array.get(hdr, c), c_dim, c_head, c == 0)
+    r = 2
+    if tf1 != ""
+        f_row(r, tf1_in, h1)
+        r += 1
+    if tf2 != ""
+        f_row(r, tf2_in, h2)
+        r += 1
+    if tf3 != ""
+        f_row(r, tf3_in, h3)
+        r += 1
+    if tf4 != ""
+        f_row(r, tf4_in, h4)
+        r += 1
+    table.merge_cells(tbl, 0, r, 7, r)
+    f_cell(0, r, "Adjusted = median from matched candles in implied-move units × today's vol index. Raw = original StatMap median of the last " +
+         str.tostring(raw_n) + " candles. Close columns: share of matched candles closing beyond ± the median level.", c_dim, c_head, true)

@@ -1,0 +1,326 @@
+// This source code is subject to the terms of the Mozilla Public License 2.0 at https://mozilla.org/MPL/2.0/
+// © notprofessorgreen
+
+//@version=6
+indicator("Intraday Term Structure Flip (live stats)", shorttitle = "Intraday TS Flip", overlay = false, max_bars_back = 5000)
+
+// Plots a volatility ratio DURING the session (VIX/VIX3M by default; also VIX9D/VIX or VXN/VIX) and marks the first
+// time each day it crosses its threshold upwards (stress switching on) and downwards (stress switching off) inside the
+// signal window. Nothing is hard-coded:
+// - Every past session is rebuilt from 30-minute (or 15-minute) bars of the chart symbol, the two volatility indexes
+//   and a comparison symbol inside a DAILY request.security(), so the sample is years deep whatever your chart has loaded.
+// - For each signal: return of the chart symbol from the cross to the RTH close, compared with the average return from
+//   the same time of day on all days; the range still to come vs the normal range from that time of day; how often it
+//   closed higher; and the return relative to the comparison symbol (e.g. NQ vs ES).
+// - Each day's statistics use only earlier days. The pane uses the live intraday values of both indexes.
+
+// ===================================================================================================================
+// Inputs
+// ===================================================================================================================
+var g_SIG = "========= Ratio and signal =========="
+ratio_in = input.string("VIX/VIX3M", "Ratio", options = ["VIX/VIX3M", "VIX9D/VIX", "VXN/VIX"], group = g_SIG,
+     tooltip = "VIX/VIX3M: one-month vs three-month fear (above 1 = inverted, acute stress).\nVIX9D/VIX: next 9 days vs next month (above 1 = event risk priced).\nVXN/VIX: Nasdaq vs S&P fear (1.37+ = tech-specific stress).")
+thr_in   = input.float(0, "Threshold (0 = default: 1.00 / 1.00 / 1.37)", step = 0.01, group = g_SIG)
+sig_win  = input.session("1000-1530", "Signal window (New York)", group = g_SIG,
+     tooltip = "Crosses are counted when the bar CLOSES inside this window. Starting at 10:00 skips the open, when the 3-month and Nasdaq indexes have only just started updating.")
+rth_sess = input.session("0930-1600", "Regular session (New York)", group = g_SIG)
+cmp_sym  = input.symbol("CME_MINI:ES1!", "Comparison symbol (relative return)", group = g_SIG)
+hist_res = input.string("30", "History resolution (minutes)", options = ["30", "15"], group = g_SIG,
+     tooltip = "Pine allows ~100k intrabars per request: about 8 years at 30 min, 4 years at 15 min. Index history may be shorter.")
+s_vix   = input.symbol("CBOE:VIX",   "VIX",   group = g_SIG)
+s_vix3m = input.symbol("CBOE:VIX3M", "VIX3M", group = g_SIG)
+s_vix9d = input.symbol("CBOE:VIX9D", "VIX9D", group = g_SIG)
+s_vxn   = input.symbol("CBOE:VXN",   "VXN",   group = g_SIG)
+
+var g_TAB = "========= Table =========="
+theme      = input.string("Light", "Theme", options = ["Light", "Dark"], group = g_TAB)
+show_table = input.bool(true, "Show table", group = g_TAB)
+tab_pos    = input.string("Top Right", "Position", options = ["Top Right", "Top Center", "Top Left", "Middle Right", "Middle Left",
+     "Bottom Right", "Bottom Center", "Bottom Left"], group = g_TAB)
+tab_size   = input.string("Small", "Text size", options = ["Tiny", "Small", "Normal", "Large"], group = g_TAB)
+
+tz = "America/New_York"
+s_num = ratio_in == "VIX/VIX3M" ? s_vix : ratio_in == "VIX9D/VIX" ? s_vix9d : s_vxn
+s_den = ratio_in == "VIX/VIX3M" ? s_vix3m : s_vix
+thr   = thr_in > 0 ? thr_in : ratio_in == "VXN/VIX" ? 1.37 : 1.0
+upTxt = ratio_in == "VIX/VIX3M" ? "Inverts (crosses above)" : ratio_in == "VIX9D/VIX" ? "Near-term fear (above)" : "Tech stress on (above)"
+dnTxt = ratio_in == "VIX/VIX3M" ? "Back below" : ratio_in == "VIX9D/VIX" ? "Near-term fear eases" : "Tech stress off (below)"
+
+f_hhmm(string s, int pos) =>
+    int(str.tonumber(str.substring(s, pos, pos + 2))) * 60 + int(str.tonumber(str.substring(s, pos + 2, pos + 4)))
+rthS = f_hhmm(rth_sess, 0)
+rthE = f_hhmm(rth_sess, 5)
+sigS = f_hhmm(sig_win, 0)
+sigE = f_hhmm(sig_win, 5)
+RES  = int(str.tonumber(hist_res))
+NSLOT = int(math.ceil((rthE - rthS) / RES)) + 1
+
+// ===================================================================================================================
+// History - DAILY context of the chart symbol
+// ===================================================================================================================
+// Output for signal s (0 = up, 1 = down), base = s * 8:
+//   +0 n, +1 avg return to RTH close %, +2 same minus all-days average from the same times %, +3 % closed higher,
+//   +4 avg range still to come / normal range from that time (×), +5 avg return vs comparison symbol %, +6 n with comparison,
+//   +7 last signal time
+// 16 days in history, 17 first day time
+OUT_N = 18
+
+f_history() =>
+    [tC, hC, lC, cC] = request.security_lower_tf(syminfo.tickerid, hist_res, [time, high, low, close], ignore_invalid_symbol = true)
+    [tN, cN] = request.security_lower_tf(s_num, hist_res, [time, close], ignore_invalid_symbol = true)
+    [tD, cD] = request.security_lower_tf(s_den, hist_res, [time, close], ignore_invalid_symbol = true)
+    [tX, cX] = request.security_lower_tf(cmp_sym, hist_res, [time, close], ignore_invalid_symbol = true)
+    var array<int>   sN   = array.new<int>(2, 0)
+    var array<float> sRet = array.new<float>(2, 0.0)
+    var array<float> sExc = array.new<float>(2, 0.0)
+    var array<int>   sUp  = array.new<int>(2, 0)
+    var array<float> sRng = array.new<float>(2, 0.0)
+    var array<int>   sRngN = array.new<int>(2, 0)
+    var array<float> sRel = array.new<float>(2, 0.0)
+    var array<int>   sRelN = array.new<int>(2, 0)
+    var array<int>   sLast = array.new<int>(2, na)
+    var array<int>   slN   = array.new<int>(NSLOT, 0)
+    var array<float> slRet = array.new<float>(NSLOT, 0.0)
+    var array<float> slRng = array.new<float>(NSLOT, 0.0)
+    var int nDays = 0
+    var int firstT = na
+    out = array.new<float>(OUT_N, na)
+    for s = 0 to 1
+        n = array.get(sN, s)
+        b = s * 8
+        array.set(out, b, n)
+        array.set(out, b + 1, n > 0 ? 100 * array.get(sRet, s) / n : na)
+        array.set(out, b + 2, n > 0 ? 100 * array.get(sExc, s) / n : na)
+        array.set(out, b + 3, n > 0 ? 100.0 * array.get(sUp, s) / n : na)
+        rn = array.get(sRngN, s)
+        array.set(out, b + 4, rn > 0 ? array.get(sRng, s) / rn : na)
+        xn = array.get(sRelN, s)
+        array.set(out, b + 5, xn > 0 ? 100 * array.get(sRel, s) / xn : na)
+        array.set(out, b + 6, xn)
+        array.set(out, b + 7, array.get(sLast, s))
+    array.set(out, 16, nDays)
+    array.set(out, 17, firstT)
+
+    if barstate.isconfirmed
+        nb = array.size(tC)
+        // RTH bars of the chart symbol
+        array<int> rI = array.new<int>()
+        if nb > 0
+            for i = 0 to nb - 1
+                tt = array.get(tC, i)
+                m = hour(tt, tz) * 60 + minute(tt, tz)
+                if m >= rthS and m < rthE
+                    array.push(rI, i)
+        nr = array.size(rI)
+        if nr > 2
+            lastC = array.get(cC, array.get(rI, nr - 1))
+            lastT = array.get(tC, array.get(rI, nr - 1))
+            // comparison symbol close at the end of RTH (as of the last RTH bar)
+            float lastX = na
+            nx = array.size(tX)
+            if nx > 0
+                for j = 0 to nx - 1
+                    if array.get(tX, j) <= lastT
+                        lastX := array.get(cX, j)
+            // range still to come after each RTH bar
+            array<float> sufH = array.new<float>(nr, na)
+            array<float> sufL = array.new<float>(nr, na)
+            for k = nr - 1 to 0
+                idx = array.get(rI, k)
+                hh = array.get(hC, idx)
+                ll = array.get(lC, idx)
+                array.set(sufH, k, k == nr - 1 ? hh : math.max(hh, array.get(sufH, k + 1)))
+                array.set(sufL, k, k == nr - 1 ? ll : math.min(ll, array.get(sufL, k + 1)))
+            // walk all chart bars with the two indexes as of each bar; first cross each way inside the window
+            int pN = 0
+            int pD = 0
+            int pX = 0
+            float vN = na
+            float vD = na
+            float vX = na
+            float prevR = na
+            int kr = 0
+            array<bool> done = array.from(false, false)
+            nN = array.size(tN)
+            nD = array.size(tD)
+            for i = 0 to nb - 1
+                tt = array.get(tC, i)
+                while pN < nN and array.get(tN, pN) <= tt
+                    vN := array.get(cN, pN)
+                    pN += 1
+                while pD < nD and array.get(tD, pD) <= tt
+                    vD := array.get(cD, pD)
+                    pD += 1
+                while pX < nx and array.get(tX, pX) <= tt
+                    vX := array.get(cX, pX)
+                    pX += 1
+                r = vN / vD
+                m = hour(tt, tz) * 60 + minute(tt, tz)
+                isRth = m >= rthS and m < rthE
+                closeM = m + RES
+                if isRth and kr < nr - 1 and closeM >= sigS and closeM <= sigE and not na(prevR) and not na(r)
+                    for s = 0 to 1
+                        hit = s == 0 ? (prevR < thr and r >= thr) : (prevR >= thr and r < thr)
+                        if hit and not array.get(done, s)
+                            array.set(done, s, true)
+                            entry = array.get(cC, i)
+                            ret = lastC / entry - 1
+                            slot = math.min(NSLOT - 1, math.max(0, int((m - rthS) / RES)))
+                            sn = array.get(slN, slot)
+                            baseRet = sn > 0 ? array.get(slRet, slot) / sn : 0.0
+                            baseRng = sn > 0 ? array.get(slRng, slot) / sn : na
+                            rem = (array.get(sufH, kr + 1) - array.get(sufL, kr + 1)) / entry
+                            array.set(sN, s, array.get(sN, s) + 1)
+                            array.set(sRet, s, array.get(sRet, s) + ret)
+                            array.set(sExc, s, array.get(sExc, s) + ret - baseRet)
+                            array.set(sUp, s, array.get(sUp, s) + (ret > 0 ? 1 : 0))
+                            if not na(baseRng) and baseRng > 0
+                                array.set(sRng, s, array.get(sRng, s) + rem / baseRng)
+                                array.set(sRngN, s, array.get(sRngN, s) + 1)
+                            if not na(vX) and not na(lastX) and vX > 0
+                                array.set(sRel, s, array.get(sRel, s) + ret - (lastX / vX - 1))
+                                array.set(sRelN, s, array.get(sRelN, s) + 1)
+                            array.set(sLast, s, tt)
+                if isRth
+                    kr += 1
+                prevR := na(r) ? prevR : r
+            // add today's time-of-day baselines (after the signals, so they only ever use earlier days)
+            for kk = 0 to nr - 2
+                idx = array.get(rI, kk)
+                tt = array.get(tC, idx)
+                m = hour(tt, tz) * 60 + minute(tt, tz)
+                slot = math.min(NSLOT - 1, math.max(0, int((m - rthS) / RES)))
+                entry = array.get(cC, idx)
+                array.set(slN, slot, array.get(slN, slot) + 1)
+                array.set(slRet, slot, array.get(slRet, slot) + lastC / entry - 1)
+                array.set(slRng, slot, array.get(slRng, slot) + (array.get(sufH, kk + 1) - array.get(sufL, kk + 1)) / entry)
+            nDays += 1
+            if na(firstT)
+                firstT := time
+    out
+
+hist = request.security(syminfo.tickerid, "D", f_history(), lookahead = barmerge.lookahead_on)
+
+f_h(int idx) =>
+    na(hist) ? na : array.get(hist, idx)
+
+// ===================================================================================================================
+// Live pane
+// ===================================================================================================================
+vNum = request.security(s_num, timeframe.period, close, ignore_invalid_symbol = true)
+vDen = request.security(s_den, timeframe.period, close, ignore_invalid_symbol = true)
+ratio = vNum / vDen
+
+barMin  = hour(time, tz) * 60 + minute(time, tz)
+closeMin = barMin + timeframe.multiplier * (timeframe.isminutes ? 1 : 60)
+inRth   = barMin >= rthS and barMin < rthE
+inWin   = inRth and closeMin >= sigS and closeMin <= sigE
+newDay  = inRth and not inRth[1]
+
+var bool upDone = false
+var bool dnDone = false
+var float upPx = na
+var float dnPx = na
+var int upT = na
+var int dnT = na
+if newDay
+    upDone := false
+    dnDone := false
+    upPx := na
+    dnPx := na
+    upT := na
+    dnT := na
+crossUp = inWin and not upDone and ratio >= thr and ratio[1] < thr
+crossDn = inWin and not dnDone and ratio < thr and ratio[1] >= thr
+if crossUp
+    upDone := true
+    upPx := close
+    upT := time
+if crossDn
+    dnDone := true
+    dnPx := close
+    dnT := time
+
+c_up = #f23645
+c_dn = #089981
+plot(ratio, "Ratio", color = ratio >= thr ? c_up : #338ced, linewidth = 2)
+hline(thr, "Threshold", color = color.new(#9c9c9c, 30), linestyle = hline.style_dashed)
+plotshape(crossUp ? ratio : na, "Stress on", shape.triangleup, location.absolute, c_up, size = size.small)
+plotshape(crossDn ? ratio : na, "Stress off", shape.triangledown, location.absolute, c_dn, size = size.small)
+bgcolor(inWin ? na : color.new(#9c9c9c, 94), title = "Outside signal window")
+alertcondition(crossUp, "Ratio crosses above threshold", "Volatility ratio crossed above its threshold")
+alertcondition(crossDn, "Ratio crosses below threshold", "Volatility ratio crossed below its threshold")
+
+// ===================================================================================================================
+// Table
+// ===================================================================================================================
+light    = theme == "Light"
+c_bg     = light ? #ffffff : #1e222d
+c_head   = light ? #f2f2f2 : #2a2e39
+c_txt    = light ? #000000 : #ffffff
+c_dim    = light ? #666666 : #9c9c9c
+c_border = light ? #d6d6d6 : #434651
+c_norm   = #089981
+c_stress = #f23645
+MONO     = font.family_monospace
+
+f_tpos(p) =>
+    switch p
+        "Top Left"      => position.top_left
+        "Top Center"    => position.top_center
+        "Middle Right"  => position.middle_right
+        "Middle Left"   => position.middle_left
+        "Bottom Right"  => position.bottom_right
+        "Bottom Center" => position.bottom_center
+        "Bottom Left"   => position.bottom_left
+        => position.top_right
+
+f_tsize(s) =>
+    s == "Tiny" ? size.tiny : s == "Normal" ? size.normal : s == "Large" ? size.large : size.small
+
+var table tbl = table.new(f_tpos(tab_pos), 9, 5, bgcolor = c_bg, border_color = c_border, border_width = 1,
+     frame_color = c_border, frame_width = 1)
+
+f_cell(int c, int r, string txt, color tc, color bg, bool left = false) =>
+    table.cell(tbl, c, r, txt, text_color = tc, bgcolor = bg, text_size = f_tsize(tab_size), text_font_family = MONO,
+         text_halign = left ? text.align_left : text.align_center)
+
+f_pct(float x) =>
+    na(x) ? "—" : str.tostring(x, "+0.00;-0.00") + "%"
+
+f_shade(float x) =>
+    na(x) ? c_bg : color.new(x > 0 ? c_norm : c_stress, light ? 75 : 40)
+
+if barstate.islast and show_table
+    cmpName = str.replace_all(str.replace_all(cmp_sym, "CME_MINI:", ""), "CME:", "")
+    table.merge_cells(tbl, 0, 0, 8, 0)
+    f_cell(0, 0, "INTRADAY " + ratio_in + " · threshold " + str.tostring(thr, "0.00") + " · now " + (na(ratio) ? "—" : str.tostring(ratio, "0.000")) +
+         " · " + syminfo.ticker, color.white, ratio >= thr ? c_stress : c_norm, true)
+    hdr = array.from("SIGNAL (first cross per day)", "n", "TO RTH CLOSE", "vs SAME TIME, ALL DAYS", "% CLOSED HIGHER",
+         "RANGE STILL TO COME", "vs " + cmpName, "LAST", "TODAY")
+    for c = 0 to 8
+        f_cell(c, 1, array.get(hdr, c), c_dim, c_head, c == 0)
+    for s = 0 to 1
+        b = s * 8
+        r = s + 2
+        exc = f_h(b + 2)
+        rel = f_h(b + 5)
+        lt = f_h(b + 7)
+        px = s == 0 ? upPx : dnPx
+        tt = s == 0 ? upT : dnT
+        today = na(px) ? "—" : str.format_time(tt, "HH:mm", tz) + "  " + f_pct(100 * (close / px - 1)) + " since"
+        f_cell(0, r, s == 0 ? upTxt : dnTxt, c_txt, c_bg, true)
+        f_cell(1, r, na(f_h(b)) ? "—" : str.tostring(f_h(b), "0"), c_dim, c_bg)
+        f_cell(2, r, f_pct(f_h(b + 1)), c_txt, c_bg)
+        f_cell(3, r, f_pct(exc), c_txt, f_shade(exc))
+        f_cell(4, r, na(f_h(b + 3)) ? "—" : str.tostring(f_h(b + 3), "0") + "%", c_txt, c_bg)
+        f_cell(5, r, na(f_h(b + 4)) ? "—" : str.tostring(f_h(b + 4), "0.00") + "× normal", c_txt,
+             na(f_h(b + 4)) ? c_bg : f_h(b + 4) >= 1.15 ? color.new(c_stress, light ? 75 : 40) : c_bg)
+        f_cell(6, r, f_pct(rel) + (na(f_h(b + 6)) ? "" : "  n=" + str.tostring(f_h(b + 6), "0")), c_txt, f_shade(rel))
+        f_cell(7, r, na(lt) ? "—" : str.format_time(int(lt), "yyyy-MM-dd", tz), c_dim, c_bg)
+        f_cell(8, r, today, c_txt, na(px) ? c_bg : color.new(#f7a21b, light ? 75 : 40))
+    ft = f_h(17)
+    table.merge_cells(tbl, 0, 4, 8, 4)
+    f_cell(0, 4, "History: " + hist_res + "-min bars in a daily request, " + (na(f_h(16)) ? "—" : str.tostring(f_h(16), "0")) + " days since " +
+         (na(ft) ? "—" : str.format_time(int(ft), "yyyy-MM-dd", tz)) + "  ·  entry at the close of the crossing bar  ·  range still to come vs the average from the same time of day",
+         c_dim, c_head, true)

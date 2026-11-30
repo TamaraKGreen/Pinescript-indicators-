@@ -1,0 +1,393 @@
+// This source code is subject to the terms of the Mozilla Public License 2.0 at https://mozilla.org/MPL/2.0/
+// © notprofessorgreen
+
+//@version=6
+indicator("Volatility Adjusted Pivots (live stats)", shorttitle = "Vol Pivots", overlay = true, max_bars_back = 5000,
+     max_lines_count = 500, max_labels_count = 500, max_boxes_count = 500)
+
+// Daily pivots (Floor, Fibonacci, Camarilla, Woodie, DeMark or Implied-move) for the futures day (18:00-17:00 New York),
+// with an optional volatility adjustment and live hit-rate statistics. Nothing is hard-coded:
+// - Every classic pivot type spaces its levels by YESTERDAY's range. The adjustment compares yesterday's range with
+//   today's implied move (vol index / √252) and stretches or shrinks the spacing around the pivot:
+//   scale = clamp( (typical ratio / yesterday's ratio) ^ strength ), where ratio = yesterday's range / implied move and
+//   the typical ratio is the running geometric mean over EARLIER days.
+// - Implied-move pivots are spaced by the implied move itself (0.5 / 1 / 1.5 / 2 × from the prior close).
+// - Statistics run inside a DAILY request.security() over the symbol's full daily history: for each level, how often
+//   the day touched it and, when touched, how often it held (closed back on the open's side), split by regime
+//   (stress flags at the prior close) and for raw vs adjusted levels. Each day's stats use only earlier days.
+
+// ===================================================================================================================
+// Inputs
+// ===================================================================================================================
+var g_PIV = "========= Pivots =========="
+piv_type  = input.string("Floor", "Pivot type", options = ["Floor", "Fibonacci", "Camarilla", "Woodie", "DeMark", "Implied move"], group = g_PIV,
+     tooltip = "Floor: PP=(H+L+C)/3, R1=2PP-L, R2=PP+(H-L), R3=H+2(PP-L), R4=3PP+(H-3L).\nFibonacci: PP ± 0.382 / 0.618 / 1.0 × range.\nCamarilla: C ± range × 1.1/12, 1.1/6, 1.1/4, 1.1/2.\nWoodie: PP=(H+L+2×today's open)/4, floor spacing.\nDeMark: one R and one S, tilted by yesterday's close vs open.\nImplied move: prior close ± 0.5 / 1 / 1.5 / 2 × today's implied move.")
+draw_mode = input.string("Both (raw dotted)", "Draw", options = ["Adjusted", "Raw", "Both (raw dotted)"], group = g_PIV)
+adj_str   = input.float(0.5, "Adjustment strength (0 = none, 1 = full)", minval = 0, maxval = 1, step = 0.1, group = g_PIV,
+     tooltip = "1 = spacing fully replaced by today's implied move relative to yesterday's range. 0.5 = halfway. Compare raw vs adjusted hit rates in the table.")
+adj_min   = input.float(0.5, "Adjustment limits: min ×", step = 0.05, inline = "lim", group = g_PIV)
+adj_max   = input.float(2.0, "max ×", step = 0.05, inline = "lim", group = g_PIV)
+show_gz   = input.bool(true, "Golden zones between levels (38.2-61.8%)", group = g_PIV)
+keep_days = input.int(5, "Draw the last N days", minval = 1, maxval = 30, group = g_PIV)
+
+var g_VOL = "========= Volatility =========="
+vol_mode   = input.string("Auto (VXN for NQ, VIX otherwise)", "Implied-move index",
+     options = ["Auto (VXN for NQ, VIX otherwise)", "Custom"], group = g_VOL)
+vol_custom = input.symbol("CBOE:VXN", "Custom index", group = g_VOL)
+stress_min = input.int(2, "Stressed = at least this many flags", minval = 1, maxval = 6, group = g_VOL)
+s_vix   = input.symbol("CBOE:VIX",    "VIX",   group = g_VOL)
+s_vix3m = input.symbol("CBOE:VIX3M",  "VIX3M", group = g_VOL)
+s_vix9d = input.symbol("CBOE:VIX9D",  "VIX9D", group = g_VOL)
+s_vxn   = input.symbol("CBOE:VXN",    "VXN",   group = g_VOL)
+s_voli  = input.symbol("NASDAQ:VOLI", "VolDex (VOLI)",  group = g_VOL)
+s_sdex  = input.symbol("NASDAQ:SDEX", "SkewDex (SDEX)", group = g_VOL)
+s_tdex  = input.symbol("NASDAQ:TDEX", "TailDex (TDEX)", group = g_VOL)
+t_term  = input.float(1.0,  "Flag: VIX/VIX3M ≥",       step = 0.01, group = g_VOL)
+t_near  = input.float(1.0,  "Flag: VIX9D/VIX >",       step = 0.01, group = g_VOL)
+t_skew  = input.float(3.0,  "Flag: SkewDex/VIX <",     step = 0.05, group = g_VOL)
+t_tail  = input.float(0.29, "Flag: TailDex/SkewDex ≥", step = 0.01, group = g_VOL)
+t_tech  = input.float(1.37, "Flag: VXN/VIX ≥",         step = 0.01, group = g_VOL)
+t_iv    = input.float(90,   "Flag: VolDex IV percentile ≥", group = g_VOL)
+iv_len  = input.int(252,    "IV percentile lookback (days)", group = g_VOL)
+
+var g_LOOK = "========= Appearance =========="
+c_res   = input.color(#e76624, "Resistance", group = g_LOOK)
+c_sup   = input.color(#338ced, "Support", group = g_LOOK)
+c_pp    = input.color(#5d5d5d, "Pivot", group = g_LOOK)
+c_gz    = input.color(color.new(#f7a21b, 88), "Golden zone", group = g_LOOK)
+show_lbl = input.bool(true, "Labels with live hold rate", group = g_LOOK)
+
+var g_TAB = "========= Table =========="
+theme      = input.string("Light", "Theme", options = ["Light", "Dark"], group = g_TAB)
+show_table = input.bool(true, "Show table", group = g_TAB)
+tab_pos    = input.string("Bottom Right", "Position", options = ["Top Right", "Top Center", "Top Left", "Middle Right", "Middle Left",
+     "Bottom Right", "Bottom Center", "Bottom Left"], group = g_TAB)
+tab_size   = input.string("Small", "Text size", options = ["Tiny", "Small", "Normal", "Large"], group = g_TAB)
+
+// ===================================================================================================================
+// Daily data and regime
+// ===================================================================================================================
+f_asof(string sym, int ref) =>
+    [c0, tc0, c1] = request.security(sym, "D", [close, time_close, close[1]], lookahead = barmerge.lookahead_on, ignore_invalid_symbol = true)
+    ref >= tc0 ? c0 : c1
+
+f_ivTuple(int len) =>
+    ivp = ta.percentrank(close, len)
+    [ivp, time_close, ivp[1]]
+
+f_flag(bool cond, float x) =>
+    na(x) ? na : cond ? 1 : 0
+
+f_flags(int ref) =>
+    vix   = f_asof(s_vix, ref)
+    vix3m = f_asof(s_vix3m, ref)
+    vix9d = f_asof(s_vix9d, ref)
+    vxn   = f_asof(s_vxn, ref)
+    sdex  = f_asof(s_sdex, ref)
+    tdex  = f_asof(s_tdex, ref)
+    [ivp0, ivtc, ivp1] = request.security(s_voli, "D", f_ivTuple(iv_len), lookahead = barmerge.lookahead_on, ignore_invalid_symbol = true)
+    ivp = ref >= ivtc ? ivp0 : ivp1
+    fl = f_flag(vix / vix3m >= t_term, vix / vix3m) + f_flag(vix9d / vix > t_near, vix9d / vix) +
+         f_flag(sdex / vix < t_skew, sdex / vix) + f_flag(tdex / sdex >= t_tail, tdex / sdex) +
+         f_flag(vxn / vix >= t_tech, vxn / vix) + f_flag(ivp >= t_iv, ivp)
+    na(fl) ? -1 : fl
+
+isNQ = syminfo.root == "NQ" or syminfo.root == "MNQ"
+vol_symbol = vol_mode == "Custom" ? vol_custom : isNQ ? s_vxn : s_vix
+
+f_regime(int fl) =>
+    fl < 0 ? -1 : fl >= stress_min ? 1 : 0
+
+// levels in order S4 S3 S2 S1 PP R1 R2 R3 R4 (index 0..8); na where a type has no such level
+NL = 9
+lvlNames = array.from("S4", "S3", "S2", "S1", "PP", "R1", "R2", "R3", "R4")
+
+// raw levels and the centre the adjustment scales around
+f_levels(float H, float L, float C, float O, float Otoday, float sig) =>
+    lv = array.new<float>(NL, na)
+    R  = H - L
+    float ctr = na
+    if piv_type == "Floor"
+        pp = (H + L + C) / 3
+        ctr := pp
+        array.set(lv, 4, pp)
+        array.set(lv, 5, 2 * pp - L)
+        array.set(lv, 3, 2 * pp - H)
+        array.set(lv, 6, pp + R)
+        array.set(lv, 2, pp - R)
+        array.set(lv, 7, H + 2 * (pp - L))
+        array.set(lv, 1, L - 2 * (H - pp))
+        array.set(lv, 8, 3 * pp + (H - 3 * L))
+        array.set(lv, 0, 3 * pp - (3 * H - L))
+    else if piv_type == "Fibonacci"
+        pp = (H + L + C) / 3
+        ctr := pp
+        array.set(lv, 4, pp)
+        array.set(lv, 5, pp + 0.382 * R)
+        array.set(lv, 3, pp - 0.382 * R)
+        array.set(lv, 6, pp + 0.618 * R)
+        array.set(lv, 2, pp - 0.618 * R)
+        array.set(lv, 7, pp + R)
+        array.set(lv, 1, pp - R)
+    else if piv_type == "Camarilla"
+        ctr := C
+        array.set(lv, 4, (H + L + C) / 3)
+        array.set(lv, 5, C + R * 1.1 / 12)
+        array.set(lv, 3, C - R * 1.1 / 12)
+        array.set(lv, 6, C + R * 1.1 / 6)
+        array.set(lv, 2, C - R * 1.1 / 6)
+        array.set(lv, 7, C + R * 1.1 / 4)
+        array.set(lv, 1, C - R * 1.1 / 4)
+        array.set(lv, 8, C + R * 1.1 / 2)
+        array.set(lv, 0, C - R * 1.1 / 2)
+    else if piv_type == "Woodie"
+        pp = (H + L + 2 * Otoday) / 4
+        ctr := pp
+        array.set(lv, 4, pp)
+        array.set(lv, 5, 2 * pp - L)
+        array.set(lv, 3, 2 * pp - H)
+        array.set(lv, 6, pp + R)
+        array.set(lv, 2, pp - R)
+        array.set(lv, 7, H + 2 * (pp - L))
+        array.set(lv, 1, L - 2 * (H - pp))
+    else if piv_type == "DeMark"
+        X = C < O ? H + 2 * L + C : C > O ? 2 * H + L + C : H + L + 2 * C
+        ctr := X / 4
+        array.set(lv, 4, X / 4)
+        array.set(lv, 5, X / 2 - L)
+        array.set(lv, 3, X / 2 - H)
+    else
+        ctr := C
+        array.set(lv, 4, C)
+        mult = array.from(2.0, 1.5, 1.0, 0.5)
+        for j = 0 to 3
+            k = array.get(mult, j)
+            array.set(lv, j, C * math.exp(-k * sig))
+            array.set(lv, 8 - j, C * math.exp(k * sig))
+    array.push(lv, ctr)
+    lv
+
+f_scaled(array<float> lv, float m) =>
+    out = array.new<float>(NL, na)
+    ctr = array.get(lv, NL)
+    for j = 0 to NL - 1
+        x = array.get(lv, j)
+        array.set(out, j, na(x) ? na : ctr + m * (x - ctr))
+    out
+
+// ===================================================================================================================
+// History - runs in the chart symbol's DAILY context (one futures day per bar)
+// ===================================================================================================================
+// Output: 0-8 raw levels, 9 centre, 10 scale m, 11 ratio today (yesterday's range / implied move), 12 typical ratio,
+//         13 regime flags today, 14 first time, 15-17 days per regime (calm, stressed, all)
+//         18 + ((mode * 3 + regime) * NL + level) * 2 + {0 touch %, 1 hold % given touched}  (mode 0 raw, 1 adjusted)
+OUT_N = 18 + 2 * 3 * NL * 2
+
+f_history() =>
+    var array<int> tch = array.new<int>(2 * 3 * NL, 0)
+    var array<int> hld = array.new<int>(2 * 3 * NL, 0)
+    var array<int> nd  = array.new<int>(3, 0)
+    var float sumLog = 0.0
+    var int   nLog = 0
+    var int   firstT = na
+    out = array.new<float>(OUT_N, na)
+
+    vol = f_asof(vol_symbol, time)
+    sig = vol / 100 / math.sqrt(252)
+    fl  = f_flags(time)
+    rg  = f_regime(fl)
+    H = high[1]
+    L = low[1]
+    C = close[1]
+    O = open[1]
+    lv = f_levels(H, L, C, O, open, sig)
+    ratio = not na(sig) and sig > 0 and C > 0 ? math.log(H / L) / sig : na
+    typ = nLog >= 20 ? math.exp(sumLog / nLog) : na
+    m = piv_type == "Implied move" or na(ratio) or na(typ) or ratio <= 0 ? 1.0 :
+         math.max(adj_min, math.min(adj_max, math.pow(typ / ratio, adj_str)))
+    la = f_scaled(lv, m)
+
+    for j = 0 to NL
+        array.set(out, j, array.get(lv, j))
+    array.set(out, 10, m)
+    array.set(out, 11, ratio)
+    array.set(out, 12, typ)
+    array.set(out, 13, fl)
+    array.set(out, 14, firstT)
+    for r = 0 to 2
+        array.set(out, 15 + r, array.get(nd, r))
+    for md = 0 to 1
+        for r = 0 to 2
+            nn = array.get(nd, r)
+            for j = 0 to NL - 1
+                idx = (md * 3 + r) * NL + j
+                tc = array.get(tch, idx)
+                array.set(out, 18 + idx * 2, nn > 0 ? 100.0 * tc / nn : na)
+                array.set(out, 18 + idx * 2 + 1, tc > 0 ? 100.0 * array.get(hld, idx) / tc : na)
+
+    // add today (final once the day is over; the live day rolls back on every update)
+    if not na(H) and not na(L) and not na(C) and barstate.isconfirmed
+        for md = 0 to 1
+            for j = 0 to NL - 1
+                x = md == 0 ? array.get(lv, j) : array.get(la, j)
+                if not na(x)
+                    above = x >= open
+                    touched = above ? high >= x : low <= x
+                    held = touched and (above ? close < x : close > x)
+                    for r = 0 to 2
+                        if r == 2 or r == rg
+                            idx = (md * 3 + r) * NL + j
+                            if touched
+                                array.set(tch, idx, array.get(tch, idx) + 1)
+                            if held
+                                array.set(hld, idx, array.get(hld, idx) + 1)
+        array.set(nd, 2, array.get(nd, 2) + 1)
+        if rg >= 0
+            array.set(nd, rg, array.get(nd, rg) + 1)
+        if not na(ratio) and ratio > 0
+            sumLog += math.log(ratio)
+            nLog += 1
+        if na(firstT)
+            firstT := time
+    out
+
+hist = request.security(syminfo.tickerid, "D", f_history(), lookahead = barmerge.lookahead_on)
+
+f_h(int idx) =>
+    na(hist) ? na : array.get(hist, idx)
+
+f_stat(int md, int r, int j, int k) =>
+    f_h(18 + ((md * 3 + r) * NL + j) * 2 + k)
+
+// ===================================================================================================================
+// Drawing
+// ===================================================================================================================
+curFlags = f_flags(time_close)
+curReg   = f_regime(curFlags)
+regIdx   = curReg < 0 ? 2 : curReg
+dayStart = timeframe.change("D")
+
+f_pct(float x) =>
+    na(x) ? "—" : str.tostring(x, "0") + "%"
+
+f_drawLevel(int j, float y, int t0, int t1, bool dotted, int md) =>
+    if not na(y)
+        col = j == 4 ? c_pp : j > 4 ? c_res : c_sup
+        line.new(t0, y, t1, y, xloc = xloc.bar_time, color = dotted ? color.new(col, 50) : col,
+             style = dotted ? line.style_dotted : j == 4 ? line.style_solid : line.style_dashed, width = dotted ? 1 : j == 4 ? 2 : 1)
+        if show_lbl and not dotted
+            hr = f_stat(md, regIdx, j, 1)
+            tr = f_stat(md, regIdx, j, 0)
+            label.new(t1, y, array.get(lvlNames, j) + "  touch " + f_pct(tr) + " · hold " + f_pct(hr), xloc = xloc.bar_time,
+                 style = label.style_label_left, color = color.new(col, 100), textcolor = col, size = size.tiny)
+    true
+
+var array<label> dayLabels = array.new<label>()
+if dayStart and not na(hist)
+    for l in dayLabels
+        label.delete(l)
+    array.clear(dayLabels)
+    nL0 = array.size(label.all)
+    t0 = time
+    tEnd = time_close("D")
+    t1 = na(tEnd) or tEnd <= t0 ? t0 + 23 * 60 * 60 * 1000 : tEnd
+    lv = array.new<float>(NL + 1, na)
+    for j = 0 to NL
+        array.set(lv, j, f_h(j))
+    m = f_h(10)
+    la = f_scaled(lv, na(m) ? 1.0 : m)
+    showAdj = draw_mode != "Raw"
+    showRaw = draw_mode != "Adjusted"
+    main = showAdj ? la : lv
+    mdMain = showAdj ? 1 : 0
+    for j = 0 to NL - 1
+        f_drawLevel(j, array.get(main, j), t0, t1, false, mdMain)
+        if showAdj and showRaw and piv_type != "Implied move"
+            f_drawLevel(j, array.get(lv, j), t0, t1, true, 0)
+    if show_gz
+        for j = 0 to NL - 2
+            a = array.get(main, j)
+            b = array.get(main, j + 1)
+            if not na(a) and not na(b)
+                box.new(t0, a + 0.618 * (b - a), t1, a + 0.382 * (b - a), xloc = xloc.bar_time, bgcolor = c_gz, border_color = na)
+    nL1 = array.size(label.all)
+    if nL1 > nL0
+        for i = nL0 to nL1 - 1
+            array.push(dayLabels, array.get(label.all, i))
+
+if barstate.islast
+    while array.size(line.all) > keep_days * 18
+        line.delete(array.get(line.all, 0))
+    while array.size(box.all) > keep_days * 8
+        box.delete(array.get(box.all, 0))
+
+// ===================================================================================================================
+// Table
+// ===================================================================================================================
+light    = theme == "Light"
+c_bg     = light ? #ffffff : #1e222d
+c_head   = light ? #f2f2f2 : #2a2e39
+c_txt    = light ? #000000 : #ffffff
+c_dim    = light ? #666666 : #9c9c9c
+c_border = light ? #d6d6d6 : #434651
+c_norm   = #089981
+c_stress = #f23645
+MONO     = font.family_monospace
+
+f_tpos(p) =>
+    switch p
+        "Top Left"      => position.top_left
+        "Top Center"    => position.top_center
+        "Top Right"     => position.top_right
+        "Middle Right"  => position.middle_right
+        "Middle Left"   => position.middle_left
+        "Bottom Center" => position.bottom_center
+        "Bottom Left"   => position.bottom_left
+        => position.bottom_right
+
+f_tsize(s) =>
+    s == "Tiny" ? size.tiny : s == "Normal" ? size.normal : s == "Large" ? size.large : size.small
+
+var table tbl = table.new(f_tpos(tab_pos), 7, NL + 5, bgcolor = c_bg, border_color = c_border, border_width = 1,
+     frame_color = c_border, frame_width = 1)
+
+f_cell(int c, int r, string txt, color tc, color bg, bool left = false) =>
+    table.cell(tbl, c, r, txt, text_color = tc, bgcolor = bg, text_size = f_tsize(tab_size), text_font_family = MONO,
+         text_halign = left ? text.align_left : text.align_center)
+
+f_bgPct(float x) =>
+    na(x) ? c_bg : x >= 65 ? color.new(c_norm, light ? 75 : 40) : x <= 35 ? color.new(c_stress, light ? 75 : 40) : c_bg
+
+if barstate.islast and show_table
+    regName = curReg == 1 ? "STRESSED" : curReg == 0 ? "CALM" : "n/a"
+    m = f_h(10)
+    ratio = f_h(11)
+    typ = f_h(12)
+    table.merge_cells(tbl, 0, 0, 6, 0)
+    f_cell(0, 0, "VOLATILITY ADJUSTED PIVOTS · " + piv_type + " · " + syminfo.ticker, c_txt, c_head, true)
+    table.merge_cells(tbl, 0, 1, 6, 1)
+    f_cell(0, 1, "Flags at prior close: " + (curFlags < 0 ? "n/a" : str.tostring(curFlags) + "/6") + "  ·  " + regName +
+         "  ·  yesterday's range = " + (na(ratio) ? "—" : str.tostring(ratio, "0.00")) + "× implied move (typical " +
+         (na(typ) ? "—" : str.tostring(typ, "0.00")) + "×)  →  spacing ×" + (na(m) ? "—" : str.tostring(m, "0.00")),
+         color.white, curReg == 1 ? c_stress : curReg == 0 ? c_norm : c_dim, true)
+    hdr = array.from("LEVEL", "TOUCH · " + regName, "HOLD · " + regName, "TOUCH · ALL", "HOLD · ALL", "ADJ TOUCH · " + regName, "ADJ HOLD · " + regName)
+    for c = 0 to 6
+        f_cell(c, 2, array.get(hdr, c), c_dim, c_head, c == 0)
+    row = 3
+    for jj = 0 to NL - 1
+        j = NL - 1 - jj
+        if not na(f_h(j))
+            f_cell(0, row, array.get(lvlNames, j), c_txt, c_bg, true)
+            f_cell(1, row, f_pct(f_stat(0, regIdx, j, 0)), c_txt, c_bg)
+            f_cell(2, row, f_pct(f_stat(0, regIdx, j, 1)), c_txt, f_bgPct(f_stat(0, regIdx, j, 1)))
+            f_cell(3, row, f_pct(f_stat(0, 2, j, 0)), c_dim, c_bg)
+            f_cell(4, row, f_pct(f_stat(0, 2, j, 1)), c_dim, c_bg)
+            f_cell(5, row, f_pct(f_stat(1, regIdx, j, 0)), c_txt, c_bg)
+            f_cell(6, row, f_pct(f_stat(1, regIdx, j, 1)), c_txt, f_bgPct(f_stat(1, regIdx, j, 1)))
+            row += 1
+    ft = f_h(14)
+    table.merge_cells(tbl, 0, row, 6, row)
+    f_cell(0, row, "Days: " + (na(f_h(15 + regIdx)) ? "—" : str.tostring(f_h(15 + regIdx), "0")) + " " + regName + " / " +
+         (na(f_h(17)) ? "—" : str.tostring(f_h(17), "0")) + " all  ·  since " + (na(ft) ? "—" : str.format_time(int(ft), "yyyy-MM-dd", "America/New_York")) +
+         "  ·  touch = the day's high / low reached the level; hold = touched and closed back on the open's side",
+         c_dim, c_head, true)

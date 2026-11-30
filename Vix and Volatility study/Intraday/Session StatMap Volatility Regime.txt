@@ -1,0 +1,388 @@
+// This Pine Script™ code is subject to the terms of the Mozilla Public License 2.0 at https://mozilla.org/MPL/2.0/
+// © notprofessorgreen
+
+//@version=6
+indicator("Session StatMap - Volatility Regime (live stats)", shorttitle = "Session StatMap Vol", overlay = true, max_bars_back = 5000,
+     max_lines_count = 500, max_labels_count = 500)
+
+// The Session Based StatMap, adjusted for volatility. For each session (New York RTH, New York futures, London, Asia,
+// midnight to 5pm or custom):
+//   bullish session (close > open): manipulation = open - low, distribution = high - open
+//   bearish session:                manipulation = high - open, distribution = open - low
+// This version:
+// - measures each distance in implied moves (distance / open / (vol index / 100) at the prior daily close), then converts
+//   back to points with today's vol index, so quiet and volatile periods are on the same scale;
+// - only uses past sessions from the same regime: the six stress flags at the prior daily close (VIX/VIX3M, VIX9D/VIX,
+//   SkewDex/VIX, TailDex/SkewDex, VXN/VIX, VolDex IV percentile), widening to all sessions if fewer than the minimum;
+// - rebuilds every past session from 30-minute (or 15-minute) bars inside a DAILY request.security(), so the history
+//   is years deep whatever your chart has loaded. Each day's levels use only earlier sessions.
+// Session times must fall on the history resolution (e.g. 09:30 needs 30- or 15-min history; 09:45 needs 15-min).
+
+// ===================================================================================================================
+// Inputs
+// ===================================================================================================================
+var g_SESS = "========= Session =========="
+sess_choice = input.string("New York RTH (9.30am - 4pm)", "Session", options = ["New York RTH (9.30am - 4pm)", "New York Futures (8am - 5pm)",
+     "London (2am - 8am)", "Asia (7pm - 2am)", "Midnight to 5pm", "Custom"], group = g_SESS)
+cust_sess = input.session("0930-1200", "Custom session (New York time)", group = g_SESS)
+tz        = "America/New_York"
+hist_res  = input.string("30", "History resolution (minutes)", options = ["30", "15"], group = g_SESS,
+     tooltip = "Pine allows ~100k intrabars per request: about 8 years at 30 min, 4 years at 15 min.")
+lookback  = input.int(250, "Matched sessions used (most recent)", minval = 20, maxval = 2000, group = g_SESS)
+raw_n     = input.int(60, "Unadjusted comparison: last N sessions", minval = 5, maxval = 500, group = g_SESS)
+min_n     = input.int(30, "Min matched sessions (else use all regimes)", minval = 5, group = g_SESS)
+keep_sess = input.int(5, "Keep drawings for the last N sessions", minval = 1, maxval = 30, group = g_SESS)
+
+var g_VOL = "========= Volatility =========="
+vol_mode   = input.string("Auto (VXN for NQ, VIX otherwise)", "Volatility index", options = ["Auto (VXN for NQ, VIX otherwise)", "Custom"], group = g_VOL)
+vol_custom = input.symbol("CBOE:VXN", "Custom index", group = g_VOL)
+stress_min = input.int(2, "Stressed = at least this many flags", minval = 1, maxval = 6, group = g_VOL)
+s_vix   = input.symbol("CBOE:VIX",    "VIX",   group = g_VOL)
+s_vix3m = input.symbol("CBOE:VIX3M",  "VIX3M", group = g_VOL)
+s_vix9d = input.symbol("CBOE:VIX9D",  "VIX9D", group = g_VOL)
+s_vxn   = input.symbol("CBOE:VXN",    "VXN",   group = g_VOL)
+s_voli  = input.symbol("NASDAQ:VOLI", "VolDex (VOLI)",  group = g_VOL)
+s_sdex  = input.symbol("NASDAQ:SDEX", "SkewDex (SDEX)", group = g_VOL)
+s_tdex  = input.symbol("NASDAQ:TDEX", "TailDex (TDEX)", group = g_VOL)
+t_term  = input.float(1.0,  "Flag: VIX/VIX3M ≥",       step = 0.01, group = g_VOL)
+t_near  = input.float(1.0,  "Flag: VIX9D/VIX >",       step = 0.01, group = g_VOL)
+t_skew  = input.float(3.0,  "Flag: SkewDex/VIX <",     step = 0.05, group = g_VOL)
+t_tail  = input.float(0.29, "Flag: TailDex/SkewDex ≥", step = 0.01, group = g_VOL)
+t_tech  = input.float(1.37, "Flag: VXN/VIX ≥",         step = 0.01, group = g_VOL)
+t_iv    = input.float(90,   "Flag: VolDex IV percentile ≥", group = g_VOL)
+iv_len  = input.int(252,    "IV percentile lookback (days)", group = g_VOL)
+
+var g_LV = "========= Levels =========="
+q_lo  = input.float(25, "Lower quantile (%)", minval = 0, maxval = 100, step = 5, group = g_LV)
+q_hi  = input.float(75, "Upper quantile (%)", minval = 0, maxval = 100, step = 5, group = g_LV)
+show_q   = input.bool(true, "Show quantile levels", group = g_LV)
+show_raw = input.bool(false, "Show unadjusted (original) median levels, dotted", group = g_LV)
+show_lbl = input.bool(true, "Show labels", group = g_LV)
+c_open  = input.color(#808080, "Open", group = g_LV)
+c_man   = input.color(#9c27b0, "Manipulation", group = g_LV)
+c_dist  = input.color(#2962ff, "Distribution", group = g_LV)
+
+var g_TAB = "========= Table =========="
+theme      = input.string("Light", "Theme", options = ["Light", "Dark"], group = g_TAB)
+show_table = input.bool(true, "Show table", group = g_TAB)
+tab_pos    = input.string("Bottom Right", "Position", options = ["Top Right", "Top Center", "Top Left", "Middle Right", "Middle Left",
+     "Bottom Right", "Bottom Center", "Bottom Left"], group = g_TAB)
+tab_size   = input.string("Small", "Text size", options = ["Tiny", "Small", "Normal", "Large"], group = g_TAB)
+
+// ===================================================================================================================
+// Session window (minutes after midnight, New York)
+// ===================================================================================================================
+sessStr = switch sess_choice
+    "New York RTH (9.30am - 4pm)"  => "0930-1600"
+    "New York Futures (8am - 5pm)" => "0800-1700"
+    "London (2am - 8am)"           => "0200-0800"
+    "Asia (7pm - 2am)"             => "1900-0200"
+    "Midnight to 5pm"              => "0000-1700"
+    => cust_sess
+sessName = sess_choice == "Custom" ? "Custom " + cust_sess : sess_choice
+
+f_hhmm(string s, int pos) =>
+    int(str.tonumber(str.substring(s, pos, pos + 2))) * 60 + int(str.tonumber(str.substring(s, pos + 2, pos + 4)))
+sStart = f_hhmm(sessStr, 0)
+sEnd   = f_hhmm(sessStr, 5)
+sDur   = (sEnd - sStart + 1440) % 1440
+
+f_inSess(int m) =>
+    sEnd > sStart ? m >= sStart and m < sEnd : m >= sStart or m < sEnd
+
+// ===================================================================================================================
+// Daily data and regime
+// ===================================================================================================================
+f_asof(string sym, int ref) =>
+    [c0, tc0, c1] = request.security(sym, "D", [close, time_close, close[1]], lookahead = barmerge.lookahead_on, ignore_invalid_symbol = true)
+    ref >= tc0 ? c0 : c1
+
+f_ivTuple(int len) =>
+    ivp = ta.percentrank(close, len)
+    [ivp, time_close, ivp[1]]
+
+f_flag(bool cond, float x) =>
+    na(x) ? na : cond ? 1 : 0
+
+f_flags(int ref) =>
+    vix   = f_asof(s_vix, ref)
+    vix3m = f_asof(s_vix3m, ref)
+    vix9d = f_asof(s_vix9d, ref)
+    vxn   = f_asof(s_vxn, ref)
+    sdex  = f_asof(s_sdex, ref)
+    tdex  = f_asof(s_tdex, ref)
+    [ivp0, ivtc, ivp1] = request.security(s_voli, "D", f_ivTuple(iv_len), lookahead = barmerge.lookahead_on, ignore_invalid_symbol = true)
+    ivp = ref >= ivtc ? ivp0 : ivp1
+    fl = f_flag(vix / vix3m >= t_term, vix / vix3m) + f_flag(vix9d / vix > t_near, vix9d / vix) +
+         f_flag(sdex / vix < t_skew, sdex / vix) + f_flag(tdex / sdex >= t_tail, tdex / sdex) +
+         f_flag(vxn / vix >= t_tech, vxn / vix) + f_flag(ivp >= t_iv, ivp)
+    na(fl) ? -1 : fl
+
+isNQ = syminfo.root == "NQ" or syminfo.root == "MNQ"
+vol_symbol = vol_mode == "Custom" ? vol_custom : isNQ ? s_vxn : s_vix
+
+f_regime(int fl) =>
+    fl < 0 ? -1 : fl >= stress_min ? 1 : 0
+
+// ===================================================================================================================
+// History - DAILY context of the chart symbol (one futures day 18:00-17:00 per bar)
+// ===================================================================================================================
+// Output (from EARLIER sessions only):
+//  0 vol at the prior close, 1 regime today, 2 flags today, 3 n used, 4 median manipulation (u), 5 median distribution (u),
+//  6-7 manipulation quantiles lo / hi (u), 8-9 distribution quantiles lo / hi (u), 10 % closes above +manip,
+//  11 % below -manip, 12 % above +dist, 13 % below -dist, 14 unadjusted median manip (pts), 15 unadjusted median dist (pts),
+//  16 % bullish, 17 1 if the regime match was widened, 18 sessions in history, 19 first session time
+OUT_N = 20
+
+f_history() =>
+    var array<float> mu = array.new<float>()
+    var array<float> du = array.new<float>()
+    var array<float> cu = array.new<float>()
+    var array<int>   rg = array.new<int>()
+    var array<float> rm = array.new<float>()
+    var array<float> rd = array.new<float>()
+    var int firstT = na
+    out = array.new<float>(OUT_N, na)
+
+    [tA, oA, hA, lA, cA] = request.security_lower_tf(syminfo.tickerid, hist_res, [time, open, high, low, close], ignore_invalid_symbol = true)
+    vol = f_asof(vol_symbol, time)
+    fl  = f_flags(time)
+    reg = f_regime(fl)
+    array.set(out, 0, vol)
+    array.set(out, 1, reg)
+    array.set(out, 2, fl)
+    sz = array.size(mu)
+    array.set(out, 18, sz)
+    array.set(out, 19, firstT)
+
+    if sz > 0 and time >= timenow - (keep_sess + 10) * 86400000
+        int nm = 0
+        for i = sz - 1 to 0
+            if array.get(rg, i) == reg
+                nm += 1
+            if nm >= lookback
+                break
+        useAll = reg < 0 or nm < min_n
+        array<float> m1 = array.new<float>()
+        array<float> d1 = array.new<float>()
+        array<float> c1 = array.new<float>()
+        for i = sz - 1 to 0
+            if useAll or array.get(rg, i) == reg
+                array.push(m1, array.get(mu, i))
+                array.push(d1, array.get(du, i))
+                array.push(c1, array.get(cu, i))
+            if array.size(m1) >= lookback
+                break
+        n = array.size(m1)
+        if n > 0
+            medM = array.median(m1)
+            medD = array.median(d1)
+            int aM = 0
+            int bM = 0
+            int aD = 0
+            int bD = 0
+            int bull = 0
+            for i = 0 to n - 1
+                c = array.get(c1, i)
+                aM += c > medM ? 1 : 0
+                bM += c < -medM ? 1 : 0
+                aD += c > medD ? 1 : 0
+                bD += c < -medD ? 1 : 0
+                bull += c > 0 ? 1 : 0
+            array.set(out, 3, n)
+            array.set(out, 4, medM)
+            array.set(out, 5, medD)
+            array.set(out, 6, array.percentile_linear_interpolation(m1, q_lo))
+            array.set(out, 7, array.percentile_linear_interpolation(m1, q_hi))
+            array.set(out, 8, array.percentile_linear_interpolation(d1, q_lo))
+            array.set(out, 9, array.percentile_linear_interpolation(d1, q_hi))
+            array.set(out, 10, 100.0 * aM / n)
+            array.set(out, 11, 100.0 * bM / n)
+            array.set(out, 12, 100.0 * aD / n)
+            array.set(out, 13, 100.0 * bD / n)
+            array.set(out, 16, 100.0 * bull / n)
+            array.set(out, 17, useAll ? 1 : 0)
+        if array.size(rm) > 0
+            array.set(out, 14, array.median(rm))
+            array.set(out, 15, array.median(rd))
+
+    // rebuild this day's session from intraday bars; add it once the day is complete
+    if barstate.isconfirmed and not na(vol) and vol > 0
+        float sO = na
+        float sH = na
+        float sL = na
+        float sC = na
+        nb = array.size(tA)
+        if nb > 0
+            for i = 0 to nb - 1
+                tt = array.get(tA, i)
+                if f_inSess(hour(tt, tz) * 60 + minute(tt, tz))
+                    if na(sO)
+                        sO := array.get(oA, i)
+                    sH := na(sH) ? array.get(hA, i) : math.max(sH, array.get(hA, i))
+                    sL := na(sL) ? array.get(lA, i) : math.min(sL, array.get(lA, i))
+                    sC := array.get(cA, i)
+        if not na(sO) and sO > 0
+            bullS = sC > sO
+            manip = bullS ? sO - sL : sH - sO
+            dist  = bullS ? sH - sO : sO - sL
+            f = sO * vol / 100
+            array.push(mu, manip / f)
+            array.push(du, dist / f)
+            array.push(cu, (sC - sO) / f)
+            array.push(rg, reg)
+            array.push(rm, manip)
+            array.push(rd, dist)
+            if array.size(rm) > raw_n
+                array.shift(rm)
+                array.shift(rd)
+            if na(firstT)
+                firstT := time
+    out
+
+hist = request.security(syminfo.tickerid, "D", f_history(), lookahead = barmerge.lookahead_on)
+
+f_h(int idx) =>
+    na(hist) ? na : array.get(hist, idx)
+
+// ===================================================================================================================
+// Drawing
+// ===================================================================================================================
+barMin = hour(time, tz) * 60 + minute(time, tz)
+inS    = f_inSess(barMin)
+sStartBar = inS and not inS[1]
+
+f_line(float y, int t0, int t1, color c, string st, string txt, int w) =>
+    if not na(y)
+        line.new(t0, y, t1, y, xloc = xloc.bar_time, color = c, style = st, width = w)
+        if show_lbl and txt != ""
+            label.new(t1, y, txt, xloc = xloc.bar_time, style = label.style_label_left, color = color.new(c, 100), textcolor = c, size = size.tiny)
+    true
+
+var array<label> sessLabs = array.new<label>()
+var float s_open = na
+if sStartBar
+    s_open := open
+    for l in sessLabs
+        label.delete(l)
+    array.clear(sessLabs)
+    nL0 = array.size(label.all)
+    vol = f_h(0)
+    if not na(vol) and not na(f_h(4))
+        O = open
+        f = O * vol / 100
+        t0 = time
+        t1 = t0 + sDur * 60 * 1000
+        f_line(O, t0, t1, c_open, line.style_dotted, "session open", 1)
+        mM = f_h(4) * f
+        mD = f_h(5) * f
+        f_line(O + mM, t0, t1, c_man, line.style_solid, "manip ↑", 1)
+        f_line(O - mM, t0, t1, c_man, line.style_solid, "manip ↓", 1)
+        f_line(O + mD, t0, t1, c_dist, line.style_solid, "dist ↑", 2)
+        f_line(O - mD, t0, t1, c_dist, line.style_solid, "dist ↓", 2)
+        if show_q
+            for k = 6 to 9
+                y = f_h(k) * f
+                col = k <= 7 ? c_man : c_dist
+                f_line(O + y, t0, t1, color.new(col, 40), line.style_dashed, "", 1)
+                f_line(O - y, t0, t1, color.new(col, 40), line.style_dashed, "", 1)
+        if show_raw
+            rM = f_h(14)
+            rD = f_h(15)
+            f_line(O + rM, t0, t1, color.new(c_man, 50), line.style_dotted, "raw", 1)
+            f_line(O - rM, t0, t1, color.new(c_man, 50), line.style_dotted, "raw", 1)
+            f_line(O + rD, t0, t1, color.new(c_dist, 50), line.style_dotted, "raw", 1)
+            f_line(O - rD, t0, t1, color.new(c_dist, 50), line.style_dotted, "raw", 1)
+    nL1 = array.size(label.all)
+    if nL1 > nL0
+        for i = nL0 to nL1 - 1
+            array.push(sessLabs, array.get(label.all, i))
+
+if barstate.islast
+    while array.size(line.all) > keep_sess * 18
+        line.delete(array.get(line.all, 0))
+
+// ===================================================================================================================
+// Table
+// ===================================================================================================================
+light    = theme == "Light"
+c_bg     = light ? #ffffff : #1e222d
+c_head   = light ? #f2f2f2 : #2a2e39
+c_txt    = light ? #000000 : #ffffff
+c_dim    = light ? #666666 : #9c9c9c
+c_border = light ? #d6d6d6 : #434651
+c_norm   = #089981
+c_stress = #f23645
+MONO     = font.family_monospace
+
+f_tpos(p) =>
+    switch p
+        "Top Left"      => position.top_left
+        "Top Center"    => position.top_center
+        "Top Right"     => position.top_right
+        "Middle Right"  => position.middle_right
+        "Middle Left"   => position.middle_left
+        "Bottom Center" => position.bottom_center
+        "Bottom Left"   => position.bottom_left
+        => position.bottom_right
+
+f_tsize(s) =>
+    s == "Tiny" ? size.tiny : s == "Normal" ? size.normal : s == "Large" ? size.large : size.small
+
+var table tbl = table.new(f_tpos(tab_pos), 3, 12, bgcolor = c_bg, border_color = c_border, border_width = 1,
+     frame_color = c_border, frame_width = 1)
+
+f_cell(int c, int r, string txt, color tc, color bg, bool left = false) =>
+    table.cell(tbl, c, r, txt, text_color = tc, bgcolor = bg, text_size = f_tsize(tab_size), text_font_family = MONO,
+         text_halign = left ? text.align_left : text.align_center)
+
+f_p(float x) =>
+    na(x) ? "—" : str.tostring(x, "0") + "%"
+
+f_pts(float x) =>
+    na(x) ? "—" : str.tostring(x, format.mintick)
+
+if barstate.islast and show_table
+    reg = f_h(1)
+    fl = f_h(2)
+    vol = f_h(0)
+    O = na(s_open) ? close : s_open
+    f = na(vol) ? na : O * vol / 100
+    regName = na(reg) or reg < 0 ? "n/a" : reg == 1 ? "STRESSED" : "CALM"
+    table.merge_cells(tbl, 0, 0, 2, 0)
+    f_cell(0, 0, "SESSION STATMAP · " + sessName + " · " + syminfo.ticker, c_txt, c_head, true)
+    table.merge_cells(tbl, 0, 1, 2, 1)
+    f_cell(0, 1, "Flags at prior close: " + (na(fl) or fl < 0 ? "n/a" : str.tostring(fl, "0") + "/6") + "  ·  " + regName,
+         color.white, na(reg) or reg < 0 ? c_dim : reg == 1 ? c_stress : c_norm, true)
+    f_cell(0, 2, "", c_dim, c_head, true)
+    f_cell(1, 2, "ADJUSTED", c_dim, c_head)
+    f_cell(2, 2, "RAW (last " + str.tostring(raw_n) + ")", c_dim, c_head)
+    f_cell(0, 3, "Median manipulation", c_txt, c_bg, true)
+    f_cell(1, 3, f_pts(f_h(4) * f), c_txt, c_bg)
+    f_cell(2, 3, f_pts(f_h(14)), c_dim, c_bg)
+    f_cell(0, 4, "Median distribution", c_txt, c_bg, true)
+    f_cell(1, 4, f_pts(f_h(5) * f), c_txt, c_bg)
+    f_cell(2, 4, f_pts(f_h(15)), c_dim, c_bg)
+    f_cell(0, 5, "Manipulation " + str.tostring(q_lo, "0") + "-" + str.tostring(q_hi, "0") + "%", c_txt, c_bg, true)
+    f_cell(1, 5, f_pts(f_h(6) * f) + " – " + f_pts(f_h(7) * f), c_txt, c_bg)
+    f_cell(2, 5, "", c_dim, c_bg)
+    f_cell(0, 6, "Distribution " + str.tostring(q_lo, "0") + "-" + str.tostring(q_hi, "0") + "%", c_txt, c_bg, true)
+    f_cell(1, 6, f_pts(f_h(8) * f) + " – " + f_pts(f_h(9) * f), c_txt, c_bg)
+    f_cell(2, 6, "", c_dim, c_bg)
+    f_cell(0, 7, "Closes above +manip / below -manip", c_txt, c_bg, true)
+    f_cell(1, 7, f_p(f_h(10)) + " / " + f_p(f_h(11)), c_txt, c_bg)
+    f_cell(2, 7, "", c_dim, c_bg)
+    f_cell(0, 8, "Closes above +dist / below -dist", c_txt, c_bg, true)
+    f_cell(1, 8, f_p(f_h(12)) + " / " + f_p(f_h(13)), c_txt, c_bg)
+    f_cell(2, 8, "", c_dim, c_bg)
+    f_cell(0, 9, "Bullish sessions", c_txt, c_bg, true)
+    f_cell(1, 9, f_p(f_h(16)), c_txt, c_bg)
+    f_cell(2, 9, "", c_dim, c_bg)
+    f_cell(0, 10, "Matched sessions", c_txt, c_bg, true)
+    f_cell(1, 10, (na(f_h(3)) ? "—" : str.tostring(f_h(3), "0")) + (f_h(17) == 1 ? " (all regimes)" : " " + regName), c_txt, c_bg)
+    f_cell(2, 10, "", c_dim, c_bg)
+    ft = f_h(19)
+    table.merge_cells(tbl, 0, 11, 2, 11)
+    f_cell(0, 11, "History: " + hist_res + "-min bars in a daily request, " + (na(f_h(18)) ? "—" : str.tostring(f_h(18), "0")) +
+         " sessions since " + (na(ft) ? "—" : str.format_time(int(ft), "yyyy-MM-dd", tz)) + "  ·  adjusted = implied-move units × today's " +
+         str.replace_all(str.replace_all(vol_symbol, "CBOE:", ""), "NASDAQ:", ""), c_dim, c_head, true)
