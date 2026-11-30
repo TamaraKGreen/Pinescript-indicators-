@@ -68,9 +68,11 @@ c_dn   = input.color(color.new(#e76624, 0), "Lower extensions", group = g_DRAW)
 ib_fill = input.color(color.new(#9c9c9c, 90), "IB fill", group = g_DRAW)
 
 var g_TAB = "========= Table =========="
+theme      = input.string("Light", "Theme", options = ["Light", "Dark"], group = g_TAB)
 show_table = input.bool(true, "Show table", group = g_TAB)
-tab_pos    = input.string("Top Right", "Position", options = ["Top Right", "Top Left", "Bottom Right", "Bottom Left"], group = g_TAB)
-tab_size   = input.string("Small", "Text size", options = ["Tiny", "Small", "Normal"], group = g_TAB)
+tab_pos    = input.string("Top Right", "Position", options = ["Top Right", "Top Center", "Top Left", "Middle Right", "Middle Left",
+     "Bottom Right", "Bottom Center", "Bottom Left"], group = g_TAB)
+tab_size   = input.string("Small", "Text size", options = ["Tiny", "Small", "Normal", "Large"], group = g_TAB)
 
 
 // ===================================================================================================================
@@ -352,6 +354,7 @@ f_refreshLabels() =>
         for j = 0 to 3
             label.set_text(array.get(lbUp, j), f_lblText(j, true))
             label.set_text(array.get(lbDn, j), f_lblText(j, false))
+    true
 
 f_cleanup() =>
     while array.size(allLines) > keep_days * 10
@@ -360,6 +363,7 @@ f_cleanup() =>
         label.delete(array.shift(allLabels))
     while array.size(allBoxes) > keep_days
         box.delete(array.shift(allBoxes))
+    true
 
 if ibEnd and not na(s_ibH)
     s_ibDone := true
@@ -429,21 +433,53 @@ if inRTH and s_ibDone
 // ===================================================================================================================
 // Table
 // ===================================================================================================================
-var table tbl = table.new(tab_pos == "Top Left" ? position.top_left : tab_pos == "Bottom Right" ? position.bottom_right :
-     tab_pos == "Bottom Left" ? position.bottom_left : position.top_right, 2, 18, border_width = 1)
+light    = theme == "Light"
+c_bg     = light ? #ffffff : #1e222d
+c_head   = light ? #f2f2f2 : #2a2e39
+c_txt    = light ? #000000 : #ffffff
+c_dim    = light ? #666666 : #9c9c9c
+c_border = light ? #d6d6d6 : #434651
+c_norm   = #089981
+c_warn   = #f7a21b
+c_stress = #f23645
+MONO     = font.family_monospace
 
+f_tpos(p) =>
+    switch p
+        "Top Left"      => position.top_left
+        "Top Center"    => position.top_center
+        "Middle Right"  => position.middle_right
+        "Middle Left"   => position.middle_left
+        "Bottom Right"  => position.bottom_right
+        "Bottom Center" => position.bottom_center
+        "Bottom Left"   => position.bottom_left
+        => position.top_right
+
+f_tsize(s) =>
+    s == "Tiny" ? size.tiny : s == "Normal" ? size.normal : s == "Large" ? size.large : size.small
+
+var table tbl = table.new(f_tpos(tab_pos), 2, 18, bgcolor = c_bg, border_color = c_border, border_width = 1,
+     frame_color = c_border, frame_width = 1)
+
+// label | value (value cell optionally coloured)
 f_cell(int r, string a, string b, color bcol) =>
-    ts = tab_size == "Tiny" ? size.tiny : tab_size == "Normal" ? size.normal : size.small
-    table.cell(tbl, 0, r, a, text_color = #d1d4dc, bgcolor = #2a2e39, text_size = ts, text_halign = text.align_left)
-    table.cell(tbl, 1, r, b, text_color = color.white, bgcolor = bcol, text_size = ts)
+    shaded = bcol != c_bg
+    table.cell(tbl, 0, r, a, text_color = c_txt, bgcolor = c_bg, text_size = f_tsize(tab_size), text_font_family = MONO,
+         text_halign = text.align_left)
+    table.cell(tbl, 1, r, b, text_color = shaded ? color.white : c_txt, bgcolor = bcol, text_size = f_tsize(tab_size),
+         text_font_family = MONO)
+
+// shade an odds cell: green / red when it is well above / below 50%
+f_oddsBg(float x) =>
+    na(x) ? c_bg : x >= 65 ? color.new(c_norm, light ? 75 : 40) : x <= 35 ? color.new(c_stress, light ? 75 : 40) : c_bg
 
 if barstate.islast and show_table
-    bg = #2a2e39
-    ts = tab_size == "Tiny" ? size.tiny : tab_size == "Normal" ? size.normal : size.small
+    bg = c_bg
     table.merge_cells(tbl, 0, 0, 1, 0)
-    table.cell(tbl, 0, 0, "IB × VOLATILITY · " + syminfo.ticker, text_color = #f7a21b, bgcolor = bg, text_size = ts)
+    table.cell(tbl, 0, 0, "IB × VOLATILITY · " + syminfo.ticker, text_color = c_txt, bgcolor = c_head, text_size = f_tsize(tab_size),
+         text_font_family = MONO, text_halign = text.align_left)
     regTxt = s_flags < 0 ? "n/a" : str.tostring(s_flags) + "/6 · " + (s_flags >= stress_min ? "STRESSED" : "CALM")
-    f_cell(1, "Flags at prior close", regTxt, s_flags >= stress_min ? #f23645 : s_flags >= 0 ? #089981 : bg)
+    f_cell(1, "Flags at prior close", regTxt, s_flags >= stress_min ? c_stress : s_flags >= 0 ? c_norm : bg)
     f_cell(2, "Implied 1-day move", na(s_sig) ? "—" : str.tostring(s_sig * 100, "0.00") + "%  (" +
          str.replace_all(str.replace_all(vol_symbol, "CBOE:", ""), "NASDAQ:", "") + ")", bg)
     if s_ibDone and not na(array.get(st, 18))
@@ -453,17 +489,18 @@ if barstate.islast and show_table
         matchTxt = na(lvl) ? "—" : lvl == 0 ? (match_reg ? "regime + " : "") + (match_size ? "IB size" : "all") :
              lvl == 1 ? "IB size only (regime < " + str.tostring(min_n) + ")" : lvl == 2 ? "regime only (size < " + str.tostring(min_n) + ")" :
              "all sessions (matches < " + str.tostring(min_n) + ")"
-        f_cell(3, "IB size", str.tostring(s_ibH - s_ibL, format.mintick) + " pts · " + str.tostring(array.get(st, 18), "0.00") + "× · " + szName, bg)
+        f_cell(3, "IB size", str.tostring(s_ibH - s_ibL, format.mintick) + " pts · " + str.tostring(array.get(st, 18), "0.00") + "× · " + szName,
+             bk == 0 ? color.new(c_warn, light ? 60 : 30) : bg)
         f_cell(4, "Size cut-offs", str.tostring(array.get(st, 16), "0.00") + "× / " + str.tostring(array.get(st, 17), "0.00") + "×" +
              (size_mode == "Live terciles" ? " (live)" : " (fixed)"), bg)
         f_cell(5, "Matched on", matchTxt, bg)
         f_cell(6, "Matched sessions", str.tostring(array.get(st, 0), "0") + " of " + str.tostring(array.get(st, 19), "0"), bg)
-        f_cell(7, "IB broken", f_pct(array.get(st, 1)), bg)
-        f_cell(8, "Both sides taken", f_pct(array.get(st, 2)), bg)
+        f_cell(7, "IB broken", f_pct(array.get(st, 1)), f_oddsBg(array.get(st, 1)))
+        f_cell(8, "Both sides taken", f_pct(array.get(st, 2)), f_oddsBg(array.get(st, 2)))
         ibDirTxt = s_ibC > s_open ? "up" : s_ibC < s_open ? "down" : "flat"
-        f_cell(9, "1st break with IB direction (" + ibDirTxt + ")", f_pct(array.get(st, 3)), bg)
-        f_cell(10, "1st break holds to the close", f_pct(array.get(st, 5)), bg)
-        f_cell(11, "Close back inside IB", f_pct(array.get(st, 4)), bg)
+        f_cell(9, "1st break with IB direction (" + ibDirTxt + ")", f_pct(array.get(st, 3)), f_oddsBg(array.get(st, 3)))
+        f_cell(10, "1st break holds to the close", f_pct(array.get(st, 5)), f_oddsBg(array.get(st, 5)))
+        f_cell(11, "Close back inside IB", f_pct(array.get(st, 4)), f_oddsBg(array.get(st, 4)))
         f_cell(12, "Median 1st-break extension", na(array.get(st, 6)) ? "—" : str.tostring(array.get(st, 6), "0.00") + "× IB", bg)
         ks = array.from(k1, k2, k3, k4)
         for j = 0 to 3
@@ -475,4 +512,4 @@ if barstate.islast and show_table
     table.merge_cells(tbl, 0, 17, 1, 17)
     table.cell(tbl, 0, 17, "History: " + hist_res + "-min bars in a daily request, since " +
          (na(ft) ? "—" : str.format_time(int(ft), "yyyy-MM-dd", tz)) + " · " + (na(array.get(st, 19)) ? "—" : str.tostring(array.get(st, 19), "0")) + " sessions",
-         text_color = #9c9c9c, bgcolor = bg, text_size = size.tiny)
+         text_color = c_dim, bgcolor = c_head, text_size = f_tsize(tab_size), text_font_family = MONO, text_halign = text.align_left)
