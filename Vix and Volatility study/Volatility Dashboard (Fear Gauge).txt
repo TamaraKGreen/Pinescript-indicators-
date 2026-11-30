@@ -82,6 +82,13 @@ stats_size = input.string("Small", "Text size", options = ["Tiny", "Small", "Nor
 h1 = input.int(5,  "Stats horizon 1 (days)", minval = 1, group = g_STATS)
 h2 = input.int(20, "Stats horizon 2 (days)", minval = 2, maxval = 60, group = g_STATS)
 
+var g_LC = "========= Warning-lights table =========="
+show_lc = input.bool(true, "Show warning-lights table", group = g_LC,
+     tooltip = "One row per number of stress flags lit (0 to 5+ of 6) over the symbol's full daily history: how many days, the average range of the NEXT session, the average return over stats horizon 2 and how often it was up. Today's count is highlighted.")
+lc_pos  = input.string("Bottom Right", "Position", options = ["Top Right", "Top Center", "Top Left", "Middle Right", "Middle Left",
+     "Bottom Right", "Bottom Center", "Bottom Left"], group = g_LC)
+lc_size = input.string("Small", "Text size", options = ["Tiny", "Small", "Normal", "Large"], group = g_LC)
+
 // ===================================================================================================================
 // Data
 // ===================================================================================================================
@@ -329,6 +336,12 @@ f_sigHistory() =>
     var int   bn2 = 0
     var float bs2 = 0.0
     var int   firstT = na
+    var array<int>   lcD  = array.new<int>(6, 0)      // days at each light count (0..5+)
+    var array<int>   lcRn = array.new<int>(6, 0)      // next-session range samples
+    var array<float> lcRs = array.new<float>(6, 0.0)
+    var array<int>   lcN2 = array.new<int>(6, 0)      // h2-day forward return samples
+    var array<float> lcS2 = array.new<float>(6, 0.0)
+    var array<int>   lcU2 = array.new<int>(6, 0)
 
     // this day's index closes (they close before the futures session ends)
     dv  = f_asof(s_vix, time_close)
@@ -342,6 +355,9 @@ f_sigHistory() =>
     ds5min = time_close >= mtc ? m0 : m1
     [q0, qtc, q1] = request.security(s_vix, "D", f_zTuple(), lookahead = barmerge.lookahead_on, ignore_invalid_symbol = true)
     dz = time_close >= qtc ? q0 : q1
+    dv9 = f_asof(s_vix9d, time_close)
+    [lr0, lp0, ltc, lr1, lp1] = request.security(s_voli, "D", f_ivTuple(iv_len), lookahead = barmerge.lookahead_on, ignore_invalid_symbol = true)
+    dip = time_close >= ltc ? lp0 : lp1
 
     xs = dsd / dv
     xt = dv / dv3
@@ -393,7 +409,24 @@ f_sigHistory() =>
     f_trk(10, g10, r1, r2, cnt, lastB, n1, s1, n2, s2, ps, pn)
     f_trk(11, g11, r1, r2, cnt, lastB, n1, s1, n2, s2, ps, pn)
 
-    out = array.new<float>(N_SIG * 6 + 3, na)
+    // warning lights: the same six flags as the STRESS FLAGS row, at this day's close
+    x9 = dv9 / dv
+    lcRaw = f_flag(xt >= t_term, xt) + f_flag(x9 > t_near, x9) + f_flag(xs < t_skew, xs) + f_flag(xa >= t_tail, xa) +
+         f_flag(xn >= t_tech, xn) + f_flag(dip >= t_ivhigh, dip)
+    lc = na(lcRaw) ? -1 : math.min(lcRaw, 5)
+    if lc >= 0
+        array.set(lcD, lc, array.get(lcD, lc) + 1)
+    lcPrev = lc[1]
+    if not na(lcPrev) and lcPrev >= 0 and not na(close[1]) and close[1] > 0
+        array.set(lcRn, lcPrev, array.get(lcRn, lcPrev) + 1)
+        array.set(lcRs, lcPrev, array.get(lcRs, lcPrev) + (high - low) / close[1])
+    lcOld = lc[h2]
+    if not na(lcOld) and lcOld >= 0 and not na(r2)
+        array.set(lcN2, lcOld, array.get(lcN2, lcOld) + 1)
+        array.set(lcS2, lcOld, array.get(lcS2, lcOld) + r2)
+        array.set(lcU2, lcOld, array.get(lcU2, lcOld) + (r2 > 0 ? 1 : 0))
+
+    out = array.new<float>(N_SIG * 6 + 3 + 30, na)
     for i = 0 to N_SIG - 1
         k1 = array.get(n1, i)
         k2 = array.get(n2, i)
@@ -410,6 +443,16 @@ f_sigHistory() =>
     array.set(out, N_SIG * 6, bn1 > 0 ? 100 * bs1 / bn1 : na)
     array.set(out, N_SIG * 6 + 1, bn2 > 0 ? 100 * bs2 / bn2 : na)
     array.set(out, N_SIG * 6 + 2, firstT)
+    // warning lights, from N_SIG * 6 + 3, stride 5: days, avg next-session range %, n (h2), avg h2 return %, % up
+    for k = 0 to 5
+        base = N_SIG * 6 + 3 + k * 5
+        rn = array.get(lcRn, k)
+        m2 = array.get(lcN2, k)
+        array.set(out, base, array.get(lcD, k))
+        array.set(out, base + 1, rn > 0 ? 100 * array.get(lcRs, k) / rn : na)
+        array.set(out, base + 2, m2)
+        array.set(out, base + 3, m2 > 0 ? 100 * array.get(lcS2, k) / m2 : na)
+        array.set(out, base + 4, m2 > 0 ? 100.0 * array.get(lcU2, k) / m2 : na)
     out
 
 sh = request.security(syminfo.tickerid, "D", f_sigHistory(), lookahead = barmerge.lookahead_on)
@@ -439,6 +482,8 @@ f_pct(x) =>
     na(x) ? "—" : str.tostring(x, "+0.0;-0.0") + "%"
 
 var table gauge = table.new(f_pos(tab_pos), 4, 16, bgcolor = c_bg, border_color = c_border, border_width = 1,
+     frame_color = c_border, frame_width = 1)
+var table lights = table.new(f_pos(lc_pos), 6, 9, bgcolor = c_bg, border_color = c_border, border_width = 1,
      frame_color = c_border, frame_width = 1)
 var table stats = table.new(f_pos(stats_pos), 9, N_SIG + 3, bgcolor = c_bg, border_color = c_border, border_width = 1,
      frame_color = c_border, frame_width = 1)
@@ -549,3 +594,36 @@ if barstate.islast and show_stats
          "since / avg path shown for signals in the last " + str.tostring(h2) + " days"
     table.merge_cells(stats, 0, N_SIG + 1, 8, N_SIG + 1)
     f_cell(stats, 0, N_SIG + 1, foot, c_dim, c_head, stats_size, true)
+
+if barstate.islast and show_lc
+    nowLc = (r_termL >= t_term ? 1 : 0) + (r_nearL > t_near ? 1 : 0) + (r_skewL < t_skew ? 1 : 0) +
+         (r_tailL >= t_tail ? 1 : 0) + (r_techL >= t_tech ? 1 : 0) + (ivp0 >= t_ivhigh ? 1 : 0)
+    nowK = math.min(nowLc, 5)
+    allH2 = f_s(N_SIG * 6 + 1)
+    lhdr = array.from("WARNING LIGHTS (" + syminfo.ticker + ")", "DAYS", "NEXT-DAY RANGE", str.tostring(h2) + "d AVG",
+         str.tostring(h2) + "d vs ALL", "% UP " + str.tostring(h2) + "d")
+    for c = 0 to 5
+        f_cell(lights, c, 0, array.get(lhdr, c), c_dim, c_head, lc_size, c == 0)
+    for k = 0 to 5
+        base = N_SIG * 6 + 3 + k * 5
+        isNow = k == nowK
+        rowBg = isNow ? color.new(c_info, light ? 80 : 50) : c_bg
+        days = f_s(base)
+        rng = f_s(base + 1)
+        n2_ = f_s(base + 2)
+        av2 = f_s(base + 3)
+        up2 = f_s(base + 4)
+        ex2 = av2 - allH2
+        rngPts = na(rng) ? na : rng / 100 * close
+        f_cell(lights, 0, k + 1, (k == 5 ? "5-6" : str.tostring(k)) + " / 6" + (isNow ? "  ◀ NOW" : ""), c_txt, rowBg, lc_size, true)
+        f_cell(lights, 1, k + 1, na(days) ? "—" : str.tostring(days, "0"), c_dim, rowBg, lc_size)
+        f_cell(lights, 2, k + 1, na(rng) ? "—" : str.tostring(rng, "0.00") + "% ≈ " + str.tostring(rngPts, "0") + " pts", c_txt, rowBg, lc_size)
+        f_cell(lights, 3, k + 1, f_pct(av2) + "  n=" + (na(n2_) ? "—" : str.tostring(n2_, "0")), c_txt, rowBg, lc_size)
+        f_cell(lights, 4, k + 1, f_pct(ex2), c_txt, na(ex2) or isNow ? rowBg : color.new(ex2 > 0 ? c_norm : c_stress, light ? 75 : 40), lc_size)
+        f_cell(lights, 5, k + 1, na(up2) ? "—" : str.tostring(up2, "0") + "%", c_txt, rowBg, lc_size)
+    table.merge_cells(lights, 0, 7, 5, 7)
+    f_cell(lights, 0, 7, "Lights = the six STRESS FLAGS at each daily close. Range = the next session's high − low (pts at today's price).",
+         c_dim, c_head, lc_size, true)
+    table.merge_cells(lights, 0, 8, 5, 8)
+    f_cell(lights, 0, 8, "Read: more lights → wider next-day ranges (size down, wider stops). Returns are context, not a direction signal.",
+         c_dim, c_head, lc_size, true)

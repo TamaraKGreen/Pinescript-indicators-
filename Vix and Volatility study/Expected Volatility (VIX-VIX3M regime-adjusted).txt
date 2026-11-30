@@ -2,7 +2,8 @@
 // © notprofessorgreen
 
 //@version=6
-indicator("Expected Volatility (Log-Transformed)", overlay = true, max_bars_back = 5000, max_boxes_count = 500, max_labels_count = 500)
+indicator("Expected Volatility (Log-Transformed)", overlay = true, max_bars_back = 5000, max_boxes_count = 500, max_labels_count = 500,
+     max_lines_count = 500)
 
 // Zones: anchor = prior daily close of the chart symbol; a = V/16, b = V/√365 (V = volatility index / 100);
 // each zone k spans k·b to k·a from the anchor, in log space, for each trading day (first bar of the daily session, 18:00 New York on CME futures, to that day's close).
@@ -40,6 +41,16 @@ upper_shade_color    = input.color(color.new(color.purple, 0), title = "Upper Zo
 lower_shade_color    = input.color(color.new(color.teal, 0), title = "Lower Zone Color", group = g_SHADING)
 show_zone_labels     = input.bool(true, title = "Show Zone Labels", group = g_SHADING)
 show_label_odds      = input.bool(true, title = "Add live hit rate to labels", group = g_SHADING)
+
+var g_LEVELS = "========= Level Types =========="
+level_type  = input.string("Both", "Levels", options = ["SD zones", "Probability levels", "Both"], group = g_LEVELS,
+     tooltip = "Probability levels: the distances that past sessions in the same regime (calm / stressed) actually reached 75%, 50%, 25% and 10% of the time, separately up and down. Fat tails and the up/down asymmetry are built in.")
+prob_color  = input.color(#5d5d5d, "Probability level colour", group = g_LEVELS)
+show_close  = input.bool(true, "Show expected close band (middle 50% of closes)", group = g_LEVELS)
+close_color = input.color(color.new(#808080, 88), "Close band colour", group = g_LEVELS)
+show_proj   = input.bool(true, "Show range projection (live session)", group = g_LEVELS,
+     tooltip = "Projects the opposite extreme from today's high / low using the median session range for the current regime.")
+proj_color  = input.color(#9c27b0, "Range projection colour", group = g_LEVELS)
 
 var g_ZONES = "========= Zone Level Settings =========="
 show_025sd = input.bool(true, title = "Show 0.25 SD Zones", group = g_ZONES)
@@ -134,6 +145,7 @@ f_history() =>
     var array<float> hd = array.new<float>()
     var array<int>   hf = array.new<int>()
     var array<float> htr = array.new<float>()     // VIX/VIX3M at each session's open
+    var array<float> hc  = array.new<float>()     // close vs prior close, in units of b
     var float sn = 0.0
     var float sx = 0.0
     var float sxx = 0.0
@@ -142,7 +154,7 @@ f_history() =>
     var array<int>   cnt = array.new<int>(24, 0)   // unscaled hit counts
     var array<int>   nr  = array.new<int>(3, 0)
     var int firstT = na
-    out = array.new<float>(32, na)
+    out = array.new<float>(50, na)
     ks  = array.from(0.25, 0.5, 1.0, 1.5)
 
     // as of this session's open (18:00): prior completed closes
@@ -192,6 +204,43 @@ f_history() =>
                 array.set(out, r * 8 + j, nn > 0 ? 100.0 * array.get(hits, r * 8 + j) / nn : na)
     array.set(out, 31, firstT)
 
+    // ---- empirical levels for this day's regime / light count (recent days only: the loops are the costly part) ----
+    // 32-35 up reach p25/p50/p75/p90 (= reached by 75/50/25/10% of sessions), 36-39 down, 40 n used,
+    // 41 median session range, 42 p75 range, 43-46 close p10/p25/p75/p90, 47 median range at this light count, 48 n
+    if time >= timenow - 35 * 86400000
+        rg0 = f_regime(fl)
+        sz = array.size(hu)
+        array<float> u = array.new<float>()
+        array<float> dd = array.new<float>()
+        array<float> rr = array.new<float>()
+        array<float> cc = array.new<float>()
+        array<float> rl = array.new<float>()
+        if sz > 0
+            for i = 0 to sz - 1
+                f0 = array.get(hf, i)
+                if rg0 < 0 or f_regime(f0) == rg0
+                    array.push(u, array.get(hu, i))
+                    array.push(dd, array.get(hd, i))
+                    array.push(rr, array.get(hu, i) + array.get(hd, i))
+                    array.push(cc, array.get(hc, i))
+                if fl >= 0 and f0 >= 0 and math.min(f0, 5) == math.min(fl, 5)
+                    array.push(rl, array.get(hu, i) + array.get(hd, i))
+        if array.size(u) >= 30
+            qs = array.from(25.0, 50.0, 75.0, 90.0)
+            for j = 0 to 3
+                array.set(out, 32 + j, array.percentile_linear_interpolation(u, array.get(qs, j)))
+                array.set(out, 36 + j, array.percentile_linear_interpolation(dd, array.get(qs, j)))
+            array.set(out, 40, array.size(u))
+            array.set(out, 41, array.median(rr))
+            array.set(out, 42, array.percentile_linear_interpolation(rr, 75))
+            array.set(out, 43, array.percentile_linear_interpolation(cc, 10))
+            array.set(out, 44, array.percentile_linear_interpolation(cc, 25))
+            array.set(out, 45, array.percentile_linear_interpolation(cc, 75))
+            array.set(out, 46, array.percentile_linear_interpolation(cc, 90))
+        if array.size(rl) >= 10
+            array.set(out, 47, array.median(rl))
+        array.set(out, 48, array.size(rl))
+
     // now add this day (its high / low are only final once the day is over; on the live day the arrays roll back
     // every update, and today's stats above never include today)
     if not na(b) and b > 0 and not na(anchor) and anchor > 0
@@ -201,6 +250,7 @@ f_history() =>
         array.push(hd, dn)
         array.push(hf, fl)
         array.push(htr, tr)
+        array.push(hc, math.log(close / anchor) / b)
         mx = math.max(up, dn)
         if not na(tr) and mx > 0
             ly = math.log(mx)
@@ -280,41 +330,114 @@ f_zone(int j, float a, float b, float anchor, int t0, int t1, string name, bool 
         _done = true
     true
 
+// probability levels: distance reached by 75 / 50 / 25 / 10 % of past sessions in this regime (units of b)
+f_problevels(float anchor, float b, int t0, int t1) =>
+    probs = array.from("75%", "50%", "25%", "10%")
+    for j = 0 to 3
+        pu = f_h(32 + j)
+        pdn = f_h(36 + j)
+        if not na(pu) and not na(pdn)
+            yu = anchor * math.exp(pu * b)
+            yd = anchor * math.exp(-pdn * b)
+            w = j == 1 ? 2 : 1
+            st = j == 1 ? line.style_solid : line.style_dashed
+            line.new(t0, yu, t1, yu, xloc = xloc.bar_time, color = prob_color, width = w, style = st)
+            line.new(t0, yd, t1, yd, xloc = xloc.bar_time, color = prob_color, width = w, style = st)
+            label.new(t1, yu, array.get(probs, j) + " reach ↑", xloc = xloc.bar_time, style = label.style_label_left,
+                 color = color.new(prob_color, 100), textcolor = prob_color, size = size.tiny)
+            label.new(t1, yd, array.get(probs, j) + " reach ↓", xloc = xloc.bar_time, style = label.style_label_left,
+                 color = color.new(prob_color, 100), textcolor = prob_color, size = size.tiny)
+    true
+
+// expected close band: middle 50% of past closes (box) with the 10th / 90th percentiles as dotted lines
+f_closeband(float anchor, float b, int t0, int t1) =>
+    c25 = f_h(44)
+    c75 = f_h(45)
+    c10 = f_h(43)
+    c90 = f_h(46)
+    if not na(c25) and not na(c75)
+        box.new(t0, anchor * math.exp(c75 * b), t1, anchor * math.exp(c25 * b), xloc = xloc.bar_time, bgcolor = close_color,
+             border_color = na, text = "close 50%", text_size = size.tiny, text_color = color.new(#808080, 30), text_halign = text.align_right)
+        line.new(t0, anchor * math.exp(c90 * b), t1, anchor * math.exp(c90 * b), xloc = xloc.bar_time, color = color.new(#808080, 40), style = line.style_dotted)
+        line.new(t0, anchor * math.exp(c10 * b), t1, anchor * math.exp(c10 * b), xloc = xloc.bar_time, color = color.new(#808080, 40), style = line.style_dotted)
+    true
+
 curRatio = f_asof(s_vix, time_close) / f_asof(s_vix3m, time_close)
 
 var float cur_m = 1.0
 var float cur_ratio = na
 var int   zonesDrawn = 0
-var array<box>   zBoxes = array.new<box>()
-var array<label> zLabels = array.new<label>()
+var float s_anchor = na
+var float s_b      = na
+var float s_hi     = na
+var float s_lo     = na
+var int   s_t1     = na
 if sessStart and not na(Index) and not na(VolIndex) and Index > 0 and VolIndex > 0
     slope = f_h(27)
     xbar  = f_h(28)
     cur_ratio := curRatio
+    s_anchor := Index
+    s_b := b0
+    s_hi := high
+    s_lo := low
     cur_m := zone_mode == "Classic" or na(slope) or na(curRatio) ? 1.0 : math.max(adj_min, math.min(adj_max, math.exp(slope * (curRatio - xbar))))
+    t0 = time
+    tEnd = time_close("D")
+    t1 = na(tEnd) or tEnd <= t0 ? t0 + 23 * 60 * 60 * 1000 : tEnd
+    s_t1 := t1
+    if level_type != "SD zones"
+        f_problevels(Index, b0, t0, t1)
+    if show_close
+        f_closeband(Index, b0, t0, t1)
     if show_shading
-        t0 = time
-        tEnd = time_close("D")
-        t1 = na(tEnd) or tEnd <= t0 ? t0 + 23 * 60 * 60 * 1000 : tEnd
         a = a0 * cur_m
         b = b0 * cur_m
-        f_zone(3, a, b, Index, t0, t1, "1.5 SD",  show_15sd, false)
-        f_zone(2, a, b, Index, t0, t1, "1.0 SD",  show_1sd, false)
-        f_zone(1, a, b, Index, t0, t1, "0.5 SD",  show_05sd, false)
-        f_zone(0, a, b, Index, t0, t1, "0.25 SD", show_025sd, false)
-        if zone_mode == "Both (classic as outlines)"
+        showSD = level_type != "Probability levels"
+        f_zone(3, a, b, Index, t0, t1, "1.5 SD",  show_15sd and showSD, false)
+        f_zone(2, a, b, Index, t0, t1, "1.0 SD",  show_1sd and showSD, false)
+        f_zone(1, a, b, Index, t0, t1, "0.5 SD",  show_05sd and showSD, false)
+        f_zone(0, a, b, Index, t0, t1, "0.25 SD", show_025sd and showSD, false)
+        if zone_mode == "Both (classic as outlines)" and showSD
             f_zone(3, a0, b0, Index, t0, t1, "", show_15sd, true)
             f_zone(2, a0, b0, Index, t0, t1, "", show_1sd, true)
             f_zone(1, a0, b0, Index, t0, t1, "", show_05sd, true)
             f_zone(0, a0, b0, Index, t0, t1, "", show_025sd, true)
         zonesDrawn += 1
 
+if not sessStart and not na(s_hi)
+    s_hi := math.max(s_hi, high)
+    s_lo := math.min(s_lo, low)
+
+// live range projection: opposite extreme = today's high / low -/+ the median session range for this regime
+medRange = f_h(41)
+typRangePts = na(medRange) or na(s_b) ? na : s_anchor * medRange * s_b
+var line projUp = na
+var line projDn = na
+var label projUpL = na
+var label projDnL = na
+if barstate.islast and show_proj and not na(typRangePts) and not na(s_hi)
+    line.delete(projUp)
+    line.delete(projDn)
+    label.delete(projUpL)
+    label.delete(projDnL)
+    tEndP = na(s_t1) ? time + 6 * 60 * 60 * 1000 : s_t1
+    yU = s_lo + typRangePts
+    yD = s_hi - typRangePts
+    projUp := line.new(time, yU, tEndP, yU, xloc = xloc.bar_time, color = proj_color, style = line.style_dashed, width = 1)
+    projDn := line.new(time, yD, tEndP, yD, xloc = xloc.bar_time, color = proj_color, style = line.style_dashed, width = 1)
+    projUpL := label.new(tEndP, yU, "median range ↑ (low + " + str.tostring(typRangePts, format.mintick) + ")", xloc = xloc.bar_time,
+         style = label.style_label_left, color = color.new(proj_color, 100), textcolor = proj_color, size = size.tiny)
+    projDnL := label.new(tEndP, yD, "median range ↓ (high − " + str.tostring(typRangePts, format.mintick) + ")", xloc = xloc.bar_time,
+         style = label.style_label_left, color = color.new(proj_color, 100), textcolor = proj_color, size = size.tiny)
+
 // keep only the last `keep_sess` sessions of drawings (Pine keeps at most 500 boxes / labels)
 if barstate.islast
     while array.size(box.all) > keep_sess * 16
         box.delete(array.get(box.all, 0))
-    while array.size(label.all) > keep_sess * 8
+    while array.size(label.all) > keep_sess * 18
         label.delete(array.get(label.all, 0))
+    while array.size(line.all) > keep_sess * 10
+        line.delete(array.get(line.all, 0))
 
 // ===================================================================================================================
 // Hit-rate table (same styling as the Fear Gauge: light / dark theme, monospace)
@@ -343,7 +466,7 @@ f_tpos(p) =>
 f_tsize(s) =>
     s == "Tiny" ? size.tiny : s == "Normal" ? size.normal : s == "Large" ? size.large : size.small
 
-var table tbl = table.new(f_tpos(tab_pos), 5, 9, bgcolor = c_bg, border_color = c_border, border_width = 1,
+var table tbl = table.new(f_tpos(tab_pos), 5, 12, bgcolor = c_bg, border_color = c_border, border_width = 1,
      frame_color = c_border, frame_width = 1)
 
 f_cell(int c, int r, string txt, color tc, color bg, bool left = false) =>
@@ -372,13 +495,35 @@ if barstate.islast and show_table
         f_cell(2, j + 3, f_pctc(f_h(regIdx * 8 + 4 + j)), c_txt, c_bg)
         f_cell(3, j + 3, f_pctc(f_h(16 + j)), c_dim, c_bg)
         f_cell(4, j + 3, f_pctc(f_h(20 + j)), c_dim, c_bg)
+    // range used / light-count rows
+    rangeSoFar = na(s_hi) ? na : s_hi - s_lo
+    used = na(typRangePts) or typRangePts <= 0 ? na : 100 * rangeSoFar / typRangePts
+    table.merge_cells(tbl, 0, 7, 4, 7)
+    f_cell(0, 7, "Range so far: " + (na(rangeSoFar) ? "—" : str.tostring(rangeSoFar, format.mintick)) + " pts = " +
+         (na(used) ? "—" : str.tostring(used, "0") + "%") + " of the median " + regName + " session range (" +
+         (na(typRangePts) ? "—" : str.tostring(typRangePts, format.mintick)) + " pts)" +
+         (na(used) ? "" : used >= 100 ? "  ·  typical range done: fades favoured" : used >= 75 ? "  ·  most of the range used" : "  ·  room to expand"),
+         c_txt, na(used) ? c_bg : color.new(used >= 100 ? c_stress : used >= 75 ? #f7a21b : c_norm, light ? 80 : 50), true)
+    rlMed = f_h(47)
+    rlN = f_h(48)
+    rlPts = na(rlMed) or na(s_b) ? na : s_anchor * rlMed * s_b
+    table.merge_cells(tbl, 0, 8, 4, 8)
+    f_cell(0, 8, "At " + (curFlags < 0 ? "n/a" : str.tostring(math.min(curFlags, 5)) + (curFlags >= 5 ? "+" : "") + "/6") +
+         " warning lights: median session range " + (na(rlPts) ? "—" : str.tostring(rlPts, format.mintick) + " pts (" +
+         str.tostring(rlMed, "0.0") + "× b)") + "  ·  n=" + (na(rlN) ? "—" : str.tostring(rlN, "0")), c_txt, c_bg, true)
+    c25 = f_h(44)
+    c75 = f_h(45)
+    table.merge_cells(tbl, 0, 9, 4, 9)
+    f_cell(0, 9, "Close band (middle 50% of " + regName + " closes): " + (na(c25) or na(s_anchor) ? "—" :
+         str.tostring(s_anchor * math.exp(c25 * s_b), format.mintick) + " – " + str.tostring(s_anchor * math.exp(c75 * s_b), format.mintick)) +
+         "  ·  probability levels from n=" + (na(f_h(40)) ? "—" : str.tostring(f_h(40), "0")) + " sessions", c_txt, c_bg, true)
     nReg = f_h(24 + regIdx)
     nAll = f_h(26)
     ft = f_h(31)
-    table.merge_cells(tbl, 0, 7, 4, 7)
-    f_cell(0, 7, "Sessions: " + (na(nReg) ? "—" : str.tostring(nReg, "0")) + " " + regName + " / " +
+    table.merge_cells(tbl, 0, 10, 4, 10)
+    f_cell(0, 10, "Sessions: " + (na(nReg) ? "—" : str.tostring(nReg, "0")) + " " + regName + " / " +
          (na(nAll) ? "—" : str.tostring(nAll, "0")) + " all  ·  since " + (na(ft) ? "—" : str.format_time(int(ft), "yyyy-MM-dd", sess_TimeZone)) +
          "  ·  zones drawn on " + str.tostring(zonesDrawn) + " sessions", c_dim, c_head, true)
-    table.merge_cells(tbl, 0, 8, 4, 8)
-    f_cell(0, 8, "Reached = the daily high / low touched the zone's inner edge. Full daily history of " + syminfo.ticker + ".",
+    table.merge_cells(tbl, 0, 11, 4, 11)
+    f_cell(0, 11, "Reached = the daily high / low touched the zone's inner edge. Full daily history of " + syminfo.ticker + ".",
          c_dim, c_head, true)
