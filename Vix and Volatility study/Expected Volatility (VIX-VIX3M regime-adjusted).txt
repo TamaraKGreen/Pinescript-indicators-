@@ -5,7 +5,7 @@
 indicator("Expected Volatility (Log-Transformed)", overlay = true, max_bars_back = 5000, max_boxes_count = 500, max_labels_count = 500)
 
 // Zones: anchor = prior daily close of the chart symbol; a = V/16, b = V/√365 (V = volatility index / 100);
-// each zone k spans k·b to k·a from the anchor, in log space, for the session (default 18:00-16:00 New York).
+// each zone k spans k·b to k·a from the anchor, in log space, for each trading day (first bar of the daily session, 18:00 New York on CME futures, to that day's close).
 //
 // v2 changes
 // - Volatility source "Auto": VXN on NQ/MNQ charts, VolDex (VOLI) otherwise. On NQ the VOLI zones are reached far
@@ -24,8 +24,9 @@ indicator("Expected Volatility (Log-Transformed)", overlay = true, max_bars_back
 // Inputs
 // ===================================================================================================================
 var g_SESSION = "========= Session Settings =========="
-sess_Time     = input.session("1800-1600", "Session Time", group = g_SESSION)
-sess_TimeZone = input.string("America/New_York", "Timezone", group = g_SESSION)
+sess_TimeZone = input.string("America/New_York", "Timezone (dates in the table)", group = g_SESSION,
+     tooltip = "Zones start at the first bar of each trading day (18:00 New York on CME futures) and run to that day's close.")
+keep_sess     = input.int(20, "Draw zones for the last N sessions", minval = 1, maxval = 60, group = g_SESSION)
 vol_mode      = input.string("Auto (VXN for NQ, VOLI otherwise)", "Volatility index",
      options = ["Auto (VXN for NQ, VOLI otherwise)", "Custom"], group = g_SESSION)
 vol_custom    = input.symbol("NASDAQ:VOLI", "Custom volatility index", group = g_SESSION)
@@ -70,9 +71,11 @@ t_iv    = input.float(90,   "Flag: VolDex IV percentile ≥", group = g_STRESS)
 iv_len  = input.int(252,    "IV percentile lookback (days)", group = g_STRESS)
 
 var g_TABLE = "========= Stats Table =========="
+theme      = input.string("Light", "Theme", options = ["Light", "Dark"], group = g_TABLE)
 show_table = input.bool(true, "Show live hit-rate table", group = g_TABLE)
-tab_pos    = input.string("Bottom Right", "Position", options = ["Top Right", "Top Left", "Bottom Right", "Bottom Left"], group = g_TABLE)
-tab_size   = input.string("Small", "Text size", options = ["Tiny", "Small", "Normal"], group = g_TABLE)
+tab_pos    = input.string("Bottom Right", "Position", options = ["Top Right", "Top Center", "Top Left", "Middle Right", "Middle Left",
+     "Bottom Right", "Bottom Center", "Bottom Left"], group = g_TABLE)
+tab_size   = input.string("Small", "Text size", options = ["Tiny", "Small", "Normal", "Large"], group = g_TABLE)
 
 // ===================================================================================================================
 // Data - "latest completed daily close as of a reference time" (no future values, nothing stale)
@@ -246,8 +249,8 @@ curRegime = f_regime(curFlags)
 regIdx    = curRegime < 0 ? 2 : curRegime
 [a0, b0]  = GetVolatility(VolIndex)
 
-inSession = not na(time(timeframe.period, sess_Time, sess_TimeZone))
-sessStart = inSession and not inSession[1]
+// new trading day = first bar of the daily session (18:00 New York on CME futures)
+sessStart = timeframe.change("D")
 
 f_zone(int j, float a, float b, float anchor, int t0, int t1, string name, bool show, bool outline) =>
     if show and outline
@@ -281,14 +284,18 @@ curRatio = f_asof(s_vix, time_close) / f_asof(s_vix3m, time_close)
 
 var float cur_m = 1.0
 var float cur_ratio = na
-if sessStart and not na(Index) and not na(VolIndex)
+var int   zonesDrawn = 0
+var array<box>   zBoxes = array.new<box>()
+var array<label> zLabels = array.new<label>()
+if sessStart and not na(Index) and not na(VolIndex) and Index > 0 and VolIndex > 0
     slope = f_h(27)
     xbar  = f_h(28)
     cur_ratio := curRatio
     cur_m := zone_mode == "Classic" or na(slope) or na(curRatio) ? 1.0 : math.max(adj_min, math.min(adj_max, math.exp(slope * (curRatio - xbar))))
     if show_shading
         t0 = time
-        t1 = time + 22 * 60 * 60 * 1000
+        tEnd = time_close("D")
+        t1 = na(tEnd) or tEnd <= t0 ? t0 + 23 * 60 * 60 * 1000 : tEnd
         a = a0 * cur_m
         b = b0 * cur_m
         f_zone(3, a, b, Index, t0, t1, "1.5 SD",  show_15sd, false)
@@ -300,46 +307,78 @@ if sessStart and not na(Index) and not na(VolIndex)
             f_zone(2, a0, b0, Index, t0, t1, "", show_1sd, true)
             f_zone(1, a0, b0, Index, t0, t1, "", show_05sd, true)
             f_zone(0, a0, b0, Index, t0, t1, "", show_025sd, true)
+        zonesDrawn += 1
+
+// keep only the last `keep_sess` sessions of drawings (Pine keeps at most 500 boxes / labels)
+if barstate.islast
+    while array.size(box.all) > keep_sess * 16
+        box.delete(array.get(box.all, 0))
+    while array.size(label.all) > keep_sess * 8
+        label.delete(array.get(label.all, 0))
 
 // ===================================================================================================================
-// Hit-rate table
+// Hit-rate table (same styling as the Fear Gauge: light / dark theme, monospace)
 // ===================================================================================================================
-var table tbl = table.new(tab_pos == "Top Left" ? position.top_left : tab_pos == "Top Right" ? position.top_right :
-     tab_pos == "Bottom Left" ? position.bottom_left : position.bottom_right, 5, 9, border_width = 1)
+light    = theme == "Light"
+c_bg     = light ? #ffffff : #1e222d
+c_head   = light ? #f2f2f2 : #2a2e39
+c_txt    = light ? #000000 : #ffffff
+c_dim    = light ? #666666 : #9c9c9c
+c_border = light ? #d6d6d6 : #434651
+c_norm   = #089981
+c_stress = #f23645
+MONO     = font.family_monospace
 
-f_cellPct(int c, int r, float x, color tc, string ts) =>
-    table.cell(tbl, c, r, na(x) ? "—" : str.tostring(x, "0") + "%", text_color = tc, bgcolor = #2a2e39,
-         text_size = ts == "Tiny" ? size.tiny : ts == "Normal" ? size.normal : size.small)
+f_tpos(p) =>
+    switch p
+        "Top Left"      => position.top_left
+        "Top Center"    => position.top_center
+        "Top Right"     => position.top_right
+        "Middle Right"  => position.middle_right
+        "Middle Left"   => position.middle_left
+        "Bottom Center" => position.bottom_center
+        "Bottom Left"   => position.bottom_left
+        => position.bottom_right
+
+f_tsize(s) =>
+    s == "Tiny" ? size.tiny : s == "Normal" ? size.normal : s == "Large" ? size.large : size.small
+
+var table tbl = table.new(f_tpos(tab_pos), 5, 9, bgcolor = c_bg, border_color = c_border, border_width = 1,
+     frame_color = c_border, frame_width = 1)
+
+f_cell(int c, int r, string txt, color tc, color bg, bool left = false) =>
+    table.cell(tbl, c, r, txt, text_color = tc, bgcolor = bg, text_size = f_tsize(tab_size), text_font_family = MONO,
+         text_halign = left ? text.align_left : text.align_center)
+
+f_pctc(float x) =>
+    na(x) ? "—" : str.tostring(x, "0") + "%"
 
 if barstate.islast and show_table
-    ts  = tab_size == "Tiny" ? size.tiny : tab_size == "Normal" ? size.normal : size.small
-    bg  = #2a2e39
-    dim = #9c9c9c
     regName = curRegime == 1 ? "STRESSED" : curRegime == 0 ? "CALM" : "n/a"
-    regCol  = curRegime == 1 ? #f23645 : curRegime == 0 ? #089981 : bg
+    regCol  = curRegime == 1 ? c_stress : curRegime == 0 ? c_norm : c_head
     srcName = str.replace_all(str.replace_all(vol_symbol, "CBOE:", ""), "NASDAQ:", "")
     table.merge_cells(tbl, 0, 0, 4, 0)
-    table.cell(tbl, 0, 0, "EXPECTED VOLATILITY · " + srcName + " · " + syminfo.ticker, text_color = #f7a21b, bgcolor = bg, text_size = ts)
+    f_cell(0, 0, "EXPECTED VOLATILITY · " + srcName + " · " + syminfo.ticker, c_txt, c_head, true)
     table.merge_cells(tbl, 0, 1, 4, 1)
-    table.cell(tbl, 0, 1, "Flags at prior close: " + (curFlags < 0 ? "n/a" : str.tostring(curFlags) + "/6") + "  ·  " + regName +
+    f_cell(0, 1, "Flags at prior close: " + (curFlags < 0 ? "n/a" : str.tostring(curFlags) + "/6") + "  ·  " + regName +
          "  ·  VIX/VIX3M " + (na(cur_ratio) ? "—" : str.tostring(cur_ratio, "0.00")) + " → zones ×" + str.tostring(cur_m, "0.00") +
-         (zone_mode == "Classic" ? " (classic)" : ""), text_color = color.white, bgcolor = regCol, text_size = ts)
-    hdr = array.from("Zone reached", "↑ " + regName, "↓ " + regName, "↑ all", "↓ all")
+         (zone_mode == "Classic" ? " (classic)" : ""), regCol == c_head ? c_txt : color.white, regCol, true)
+    hdr = array.from("ZONE REACHED", "UP · " + regName, "DOWN · " + regName, "UP · ALL", "DOWN · ALL")
     for c = 0 to 4
-        table.cell(tbl, c, 2, array.get(hdr, c), text_color = dim, bgcolor = bg, text_size = ts)
+        f_cell(c, 2, array.get(hdr, c), c_dim, c_head, c == 0)
     for j = 0 to 3
-        table.cell(tbl, 0, j + 3, str.tostring(array.get(KS, j)) + " SD", text_color = color.white, bgcolor = bg, text_size = ts)
-        f_cellPct(1, j + 3, f_h(regIdx * 8 + j), color.white, tab_size)
-        f_cellPct(2, j + 3, f_h(regIdx * 8 + 4 + j), color.white, tab_size)
-        f_cellPct(3, j + 3, f_h(16 + j), dim, tab_size)
-        f_cellPct(4, j + 3, f_h(20 + j), dim, tab_size)
+        f_cell(0, j + 3, str.tostring(array.get(KS, j)) + " SD", c_txt, c_bg, true)
+        f_cell(1, j + 3, f_pctc(f_h(regIdx * 8 + j)), c_txt, c_bg)
+        f_cell(2, j + 3, f_pctc(f_h(regIdx * 8 + 4 + j)), c_txt, c_bg)
+        f_cell(3, j + 3, f_pctc(f_h(16 + j)), c_dim, c_bg)
+        f_cell(4, j + 3, f_pctc(f_h(20 + j)), c_dim, c_bg)
     nReg = f_h(24 + regIdx)
     nAll = f_h(26)
     ft = f_h(31)
     table.merge_cells(tbl, 0, 7, 4, 7)
-    table.cell(tbl, 0, 7, "Sessions: " + (na(nReg) ? "—" : str.tostring(nReg, "0")) + " " + regName + " / " +
-         (na(nAll) ? "—" : str.tostring(nAll, "0")) + " all  ·  since " + (na(ft) ? "—" : str.format_time(int(ft), "yyyy-MM-dd", sess_TimeZone)),
-         text_color = dim, bgcolor = bg, text_size = ts)
+    f_cell(0, 7, "Sessions: " + (na(nReg) ? "—" : str.tostring(nReg, "0")) + " " + regName + " / " +
+         (na(nAll) ? "—" : str.tostring(nAll, "0")) + " all  ·  since " + (na(ft) ? "—" : str.format_time(int(ft), "yyyy-MM-dd", sess_TimeZone)) +
+         "  ·  zones drawn on " + str.tostring(zonesDrawn) + " sessions", c_dim, c_head, true)
     table.merge_cells(tbl, 0, 8, 4, 8)
-    table.cell(tbl, 0, 8, "Reached = the daily high / low touched the zone's inner edge. Full daily history of " + syminfo.ticker + ".",
-         text_color = dim, bgcolor = bg, text_size = size.tiny)
+    f_cell(0, 8, "Reached = the daily high / low touched the zone's inner edge. Full daily history of " + syminfo.ticker + ".",
+         c_dim, c_head, true)
