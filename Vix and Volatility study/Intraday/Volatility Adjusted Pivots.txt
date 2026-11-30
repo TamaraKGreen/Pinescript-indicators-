@@ -31,8 +31,8 @@ show_gz   = input.bool(true, "Golden zones between levels (38.2-61.8%)", group =
 keep_days = input.int(5, "Draw the last N days", minval = 1, maxval = 30, group = g_PIV)
 
 var g_VOL = "========= Volatility =========="
-vol_mode   = input.string("Auto (VXN for NQ, VIX otherwise)", "Implied-move index",
-     options = ["Auto (VXN for NQ, VIX otherwise)", "Custom"], group = g_VOL)
+vol_mode   = input.string("Auto (VXN for NQ, VOLI otherwise)", "Implied-move index",
+     options = ["Auto (VXN for NQ, VOLI otherwise)", "Custom"], group = g_VOL)
 vol_custom = input.symbol("CBOE:VXN", "Custom index", group = g_VOL)
 stress_min = input.int(2, "Stressed = at least this many flags", minval = 1, maxval = 6, group = g_VOL)
 s_vix   = input.symbol("CBOE:VIX",    "VIX",   group = g_VOL)
@@ -93,7 +93,7 @@ f_flags(int ref) =>
     na(fl) ? -1 : fl
 
 isNQ = syminfo.root == "NQ" or syminfo.root == "MNQ"
-vol_symbol = vol_mode == "Custom" ? vol_custom : isNQ ? s_vxn : s_vix
+vol_symbol = vol_mode == "Custom" ? vol_custom : isNQ ? s_vxn : s_voli
 
 f_regime(int fl) =>
     fl < 0 ? -1 : fl >= stress_min ? 1 : 0
