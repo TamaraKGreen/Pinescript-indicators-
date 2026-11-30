@@ -64,23 +64,40 @@ pane = input.string("SkewDex/VIX", "Plot in pane", options = ["None", "IV Rank &
      "Stress flags"], group = g_PANE)
 show_marks = input.bool(true, "Mark signals in the pane", group = g_PANE)
 
-var g_TAB = "========= Tables =========="
+var g_LOOK = "========= Appearance =========="
+theme = input.string("Light", "Theme", options = ["Light", "Dark"], group = g_LOOK)
+
+var g_TAB = "========= Fear-gauge table =========="
 show_table = input.bool(true, "Show fear-gauge table", group = g_TAB)
-tab_pos    = input.string("Top Right", "Position", options = ["Top Right", "Top Left", "Bottom Right", "Bottom Left"], group = g_TAB)
-show_stats = input.bool(true, "Show signal stats", group = g_TAB)
-stats_pos  = input.string("Bottom Left", "Stats position", options = ["Top Right", "Top Left", "Bottom Right", "Bottom Left"], group = g_TAB)
-h1 = input.int(5,  "Stats horizon 1 (days)", minval = 1, group = g_TAB)
-h2 = input.int(20, "Stats horizon 2 (days)", minval = 1, group = g_TAB)
-tab_size = input.string("Small", "Text size", options = ["Tiny", "Small", "Normal"], group = g_TAB)
+tab_pos    = input.string("Top Right", "Position", options = ["Top Right", "Top Center", "Top Left", "Middle Right", "Middle Left",
+     "Bottom Right", "Bottom Center", "Bottom Left"], group = g_TAB)
+tab_size   = input.string("Small", "Text size", options = ["Tiny", "Small", "Normal", "Large"], group = g_TAB)
+show_mean  = input.bool(true, "Show 'what it means' column", group = g_TAB)
+
+var g_STATS = "========= Signal-stats table =========="
+show_stats = input.bool(true, "Show signal stats", group = g_STATS)
+stats_pos  = input.string("Bottom Left", "Position", options = ["Top Right", "Top Center", "Top Left", "Middle Right", "Middle Left",
+     "Bottom Right", "Bottom Center", "Bottom Left"], group = g_STATS)
+stats_size = input.string("Small", "Text size", options = ["Tiny", "Small", "Normal", "Large"], group = g_STATS)
+h1 = input.int(5,  "Stats horizon 1 (days)", minval = 1, group = g_STATS)
+h2 = input.int(20, "Stats horizon 2 (days)", minval = 2, maxval = 60, group = g_STATS)
 
 // ===================================================================================================================
 // Data
 // ===================================================================================================================
 f_pos(p) =>
-    p == "Top Left" ? position.top_left : p == "Bottom Right" ? position.bottom_right : p == "Bottom Left" ? position.bottom_left : position.top_right
+    switch p
+        "Top Left"      => position.top_left
+        "Top Center"    => position.top_center
+        "Middle Right"  => position.middle_right
+        "Middle Left"   => position.middle_left
+        "Bottom Right"  => position.bottom_right
+        "Bottom Center" => position.bottom_center
+        "Bottom Left"   => position.bottom_left
+        => position.top_right
 
 f_size(s) =>
-    s == "Tiny" ? size.tiny : s == "Normal" ? size.normal : size.small
+    s == "Tiny" ? size.tiny : s == "Normal" ? size.normal : s == "Large" ? size.large : size.small
 
 // [live, done]: live = latest value (moves intraday); done = latest COMPLETED daily close as of this bar.
 f_daily(string sym) =>
@@ -274,11 +291,17 @@ f_asof(string sym, int ref) =>
     [c0, tc0, c1] = request.security(sym, "D", [close, time_close, close[1]], lookahead = barmerge.lookahead_on, ignore_invalid_symbol = true)
     ref >= tc0 ? c0 : c1
 
-// record one signal: count, last bar, forward returns h1 / h2 days later (entry at the close of the signal day)
+// record one signal: count, last bar, forward returns h1 / h2 days later (entry at the close of the signal day),
+// and the average path: mean return d days after the signal for d = 1..h2 (ps / pn, stride h2 + 1)
 f_trk(int i, bool sig, float r1, float r2, array<int> cnt, array<int> lastB, array<int> n1, array<float> s1,
-     array<int> n2, array<float> s2) =>
+     array<int> n2, array<float> s2, array<float> ps, array<int> pn) =>
     was1 = sig[h1]
     was2 = sig[h2]
+    for d = 1 to h2
+        if sig[d] and not na(close[d])
+            idx = i * (h2 + 1) + d
+            array.set(ps, idx, array.get(ps, idx) + close / close[d] - 1)
+            array.set(pn, idx, array.get(pn, idx) + 1)
     if sig
         array.set(cnt, i, array.get(cnt, i) + 1)
         array.set(lastB, i, bar_index)
@@ -289,8 +312,9 @@ f_trk(int i, bool sig, float r1, float r2, array<int> cnt, array<int> lastB, arr
         array.set(n2, i, array.get(n2, i) + 1)
         array.set(s2, i, array.get(s2, i) + r2)
 
-// output: for signal i -> [i*4] count, [i*4+1] days since last, [i*4+2] avg h1 %, [i*4+3] avg h2 %;
-// [N*4] all-days avg h1 %, [N*4+1] all-days avg h2 %, [N*4+2] first sample time (N = N_SIG)
+// output: for signal i -> [i*6] count, [i*6+1] days since last, [i*6+2] avg h1 %, [i*6+3] avg h2 %,
+// [i*6+4] return since the last signal %, [i*6+5] average path at the same day count %;
+// [N*6] all-days avg h1 %, [N*6+1] all-days avg h2 %, [N*6+2] first sample time (N = N_SIG)
 f_sigHistory() =>
     var array<int>   cnt   = array.new<int>(N_SIG, 0)
     var array<int>   lastB = array.new<int>(N_SIG, -1)
@@ -298,6 +322,8 @@ f_sigHistory() =>
     var array<float> s1 = array.new<float>(N_SIG, 0.0)
     var array<int>   n2 = array.new<int>(N_SIG, 0)
     var array<float> s2 = array.new<float>(N_SIG, 0.0)
+    var array<float> ps = array.new<float>(N_SIG * (h2 + 1), 0.0)
+    var array<int>   pn = array.new<int>(N_SIG * (h2 + 1), 0)
     var int   bn1 = 0
     var float bs1 = 0.0
     var int   bn2 = 0
@@ -354,31 +380,36 @@ f_sigHistory() =>
     if inS[h2] and not na(r2)
         bn2 += 1
         bs2 += r2
-    f_trk(0, g0, r1, r2, cnt, lastB, n1, s1, n2, s2)
-    f_trk(1, g1, r1, r2, cnt, lastB, n1, s1, n2, s2)
-    f_trk(2, g2, r1, r2, cnt, lastB, n1, s1, n2, s2)
-    f_trk(3, g3, r1, r2, cnt, lastB, n1, s1, n2, s2)
-    f_trk(4, g4, r1, r2, cnt, lastB, n1, s1, n2, s2)
-    f_trk(5, g5, r1, r2, cnt, lastB, n1, s1, n2, s2)
-    f_trk(6, g6, r1, r2, cnt, lastB, n1, s1, n2, s2)
-    f_trk(7, g7, r1, r2, cnt, lastB, n1, s1, n2, s2)
-    f_trk(8, g8, r1, r2, cnt, lastB, n1, s1, n2, s2)
-    f_trk(9, g9, r1, r2, cnt, lastB, n1, s1, n2, s2)
-    f_trk(10, g10, r1, r2, cnt, lastB, n1, s1, n2, s2)
-    f_trk(11, g11, r1, r2, cnt, lastB, n1, s1, n2, s2)
+    f_trk(0, g0, r1, r2, cnt, lastB, n1, s1, n2, s2, ps, pn)
+    f_trk(1, g1, r1, r2, cnt, lastB, n1, s1, n2, s2, ps, pn)
+    f_trk(2, g2, r1, r2, cnt, lastB, n1, s1, n2, s2, ps, pn)
+    f_trk(3, g3, r1, r2, cnt, lastB, n1, s1, n2, s2, ps, pn)
+    f_trk(4, g4, r1, r2, cnt, lastB, n1, s1, n2, s2, ps, pn)
+    f_trk(5, g5, r1, r2, cnt, lastB, n1, s1, n2, s2, ps, pn)
+    f_trk(6, g6, r1, r2, cnt, lastB, n1, s1, n2, s2, ps, pn)
+    f_trk(7, g7, r1, r2, cnt, lastB, n1, s1, n2, s2, ps, pn)
+    f_trk(8, g8, r1, r2, cnt, lastB, n1, s1, n2, s2, ps, pn)
+    f_trk(9, g9, r1, r2, cnt, lastB, n1, s1, n2, s2, ps, pn)
+    f_trk(10, g10, r1, r2, cnt, lastB, n1, s1, n2, s2, ps, pn)
+    f_trk(11, g11, r1, r2, cnt, lastB, n1, s1, n2, s2, ps, pn)
 
-    out = array.new<float>(N_SIG * 4 + 3, na)
+    out = array.new<float>(N_SIG * 6 + 3, na)
     for i = 0 to N_SIG - 1
         k1 = array.get(n1, i)
         k2 = array.get(n2, i)
         lb = array.get(lastB, i)
-        array.set(out, i * 4, array.get(cnt, i))
-        array.set(out, i * 4 + 1, lb < 0 ? na : bar_index - lb)
-        array.set(out, i * 4 + 2, k1 > 0 ? 100 * array.get(s1, i) / k1 : na)
-        array.set(out, i * 4 + 3, k2 > 0 ? 100 * array.get(s2, i) / k2 : na)
-    array.set(out, N_SIG * 4, bn1 > 0 ? 100 * bs1 / bn1 : na)
-    array.set(out, N_SIG * 4 + 1, bn2 > 0 ? 100 * bs2 / bn2 : na)
-    array.set(out, N_SIG * 4 + 2, firstT)
+        ago = lb < 0 ? -1 : bar_index - lb
+        array.set(out, i * 6, array.get(cnt, i))
+        array.set(out, i * 6 + 1, lb < 0 ? na : ago)
+        array.set(out, i * 6 + 2, k1 > 0 ? 100 * array.get(s1, i) / k1 : na)
+        array.set(out, i * 6 + 3, k2 > 0 ? 100 * array.get(s2, i) / k2 : na)
+        if ago >= 1 and ago <= h2
+            array.set(out, i * 6 + 4, 100 * (close / close[ago] - 1))
+            pcount = array.get(pn, i * (h2 + 1) + ago)
+            array.set(out, i * 6 + 5, pcount > 0 ? 100 * array.get(ps, i * (h2 + 1) + ago) / pcount : na)
+    array.set(out, N_SIG * 6, bn1 > 0 ? 100 * bs1 / bn1 : na)
+    array.set(out, N_SIG * 6 + 1, bn2 > 0 ? 100 * bs2 / bn2 : na)
+    array.set(out, N_SIG * 6 + 2, firstT)
     out
 
 sh = request.security(syminfo.tickerid, "D", f_sigHistory(), lookahead = barmerge.lookahead_on)
@@ -389,84 +420,132 @@ f_s(int idx) =>
 // ===================================================================================================================
 // Tables
 // ===================================================================================================================
-c_hdr    = #2a2e39
-c_txt    = color.white
-c_dim    = #9c9c9c
+light    = theme == "Light"
+c_bg     = light ? #ffffff : #1e222d
+c_head   = light ? #f2f2f2 : #2a2e39
+c_txt    = light ? #000000 : #ffffff
+c_dim    = light ? #666666 : #9c9c9c
+c_border = light ? #d6d6d6 : #434651
 c_norm   = #089981
 c_warn   = #f7a21b
 c_stress = #f23645
 c_info   = #2196f3
+MONO     = font.family_monospace
 
 f_fmt(x, d) =>
     na(x) ? "—" : str.tostring(x, d == 2 ? "0.00" : d == 1 ? "0.0" : "0")
 
-var table gauge = table.new(f_pos(tab_pos), 3, 16, border_width = 1)
-var table stats = table.new(f_pos(stats_pos), 7, N_SIG + 3, border_width = 1)
+f_pct(x) =>
+    na(x) ? "—" : str.tostring(x, "+0.0;-0.0") + "%"
 
-f_row(table t, int r, string name, string val, string st, color stc) =>
-    ts = f_size(tab_size)
-    table.cell(t, 0, r, name, text_color = c_txt, bgcolor = c_hdr, text_size = ts, text_halign = text.align_left)
-    table.cell(t, 1, r, val,  text_color = c_txt, bgcolor = c_hdr, text_size = ts)
-    table.cell(t, 2, r, st,   text_color = color.white, bgcolor = stc, text_size = ts)
+var table gauge = table.new(f_pos(tab_pos), 4, 16, bgcolor = c_bg, border_color = c_border, border_width = 1,
+     frame_color = c_border, frame_width = 1)
+var table stats = table.new(f_pos(stats_pos), 9, N_SIG + 3, bgcolor = c_bg, border_color = c_border, border_width = 1,
+     frame_color = c_border, frame_width = 1)
+
+f_cell(table t, int c, int r, string txt, color tc, color bg, string sz, bool left = false) =>
+    table.cell(t, c, r, txt, text_color = tc, bgcolor = bg, text_size = f_size(sz), text_font_family = MONO,
+         text_halign = left ? text.align_left : text.align_center)
+
+// name | value | state (coloured) | what it means for trading
+f_row(int r, string name, string val, string st, color stc, string meaning) =>
+    neutral = stc == c_bg
+    f_cell(gauge, 0, r, name, c_txt, c_bg, tab_size, true)
+    f_cell(gauge, 1, r, val, c_txt, c_bg, tab_size)
+    f_cell(gauge, 2, r, st, neutral ? c_txt : color.white, stc, tab_size)
+    if show_mean
+        f_cell(gauge, 3, r, meaning, c_txt, c_bg, tab_size, true)
 
 if barstate.islast and show_table
-    ts = f_size(tab_size)
-    table.cell(gauge, 0, 0, "FEAR GAUGE", text_color = c_warn, bgcolor = c_hdr, text_size = ts)
-    table.cell(gauge, 1, 0, "NOW",   text_color = c_dim, bgcolor = c_hdr, text_size = ts)
-    table.cell(gauge, 2, 0, "STATE", text_color = c_dim, bgcolor = c_hdr, text_size = ts)
-    f_row(gauge, 1, "VIX/VIX3M", f_fmt(r_termL, 2), r_termL >= t_term ? "INVERTED" : r_termL >= t_flat ? "FLAT" : "NORMAL",
-         r_termL >= t_term ? c_stress : r_termL >= t_flat ? c_warn : c_norm)
-    f_row(gauge, 2, "VIX9D/VIX", f_fmt(r_nearL, 2), r_nearL > t_near ? "ABOVE 1" : "NORMAL", r_nearL > t_near ? c_warn : c_norm)
-    f_row(gauge, 3, "VIX1D/VIX", f_fmt(r_dayL, 2),  r_dayL > t_near ? "ABOVE 1" : "NORMAL",  r_dayL > t_near ? c_warn : c_norm)
-    f_row(gauge, 4, "VIX3M/VIX6M", f_fmt(r_backL, 2), r_backL >= t_back ? "INVERTED" : "NORMAL", r_backL >= t_back ? c_stress : c_norm)
-    f_row(gauge, 5, "VIX/VX1", f_fmt(r_sfL, 2), r_sfL >= t_sf ? "BACKWARDATION" : r_sfL >= t_sfflat ? "FLAT" : "CONTANGO",
-         r_sfL >= t_sf ? c_stress : r_sfL >= t_sfflat ? c_warn : c_norm)
-    f_row(gauge, 6, "VX1/VX2", f_fmt(r_12L, 2), r_12L >= t_12 ? "INVERTED" : r_12L >= t_12flat ? "FLAT" : "CONTANGO",
-         r_12L >= t_12 ? c_stress : r_12L >= t_12flat ? c_warn : c_norm)
-    f_row(gauge, 7, "VX2/VX1", na(r_ctL) ? "—" : str.tostring(r_ctL, "+0.0;-0.0") + "%", r_ctL > t_steep ? "STEEP CONTANGO" :
-         r_ctL > 0 ? "MILD CONTANGO" : "INVERTED", r_ctL > t_steep ? c_norm : r_ctL > 0 ? c_hdr : c_stress)
-    f_row(gauge, 8, "SDEX/VIX", f_fmt(r_skewL, 2), r_skewL < t_cap ? "CAPITULATION" : r_skewL < t_skew ? "STRESS" : "NORMAL",
-         r_skewL < t_cap ? c_info : r_skewL < t_skew ? c_warn : c_norm)
-    f_row(gauge, 9, "SDEX/VOLI", f_fmt(r_svL, 2), r_svL < t_skewvol ? "STRESS" : "NORMAL", r_svL < t_skewvol ? c_warn : c_norm)
-    f_row(gauge, 10, "TDEX/SDEX", f_fmt(r_tailL, 2), r_tailL >= t_tail ? "CROWDED" : "NORMAL", r_tailL >= t_tail ? c_warn : c_norm)
-    f_row(gauge, 11, "VXN/VIX", f_fmt(r_techL, 2), r_techL >= t_tech ? "TECH STRESS" : "NORMAL", r_techL >= t_tech ? c_stress : c_norm)
+    f_cell(gauge, 0, 0, "FEAR GAUGE", c_txt, c_head, tab_size, true)
+    f_cell(gauge, 1, 0, "NOW", c_dim, c_head, tab_size)
+    f_cell(gauge, 2, 0, "STATE", c_dim, c_head, tab_size)
+    if show_mean
+        f_cell(gauge, 3, 0, "WHAT IT MEANS", c_dim, c_head, tab_size, true)
+
+    inv = r_termL >= t_term
+    flat = r_termL >= t_flat
+    f_row(1, "VIX/VIX3M", f_fmt(r_termL, 2), inv ? "INVERTED" : flat ? "FLAT" : "NORMAL", inv ? c_stress : flat ? c_warn : c_norm,
+         inv ? "Acute stress: ranges ~25% wider. Edge comes when it drops back <1" : flat ? "Stress building: expect wider ranges" : "Calm curve: normal ranges")
+    nr = r_nearL > t_near
+    f_row(2, "VIX9D/VIX", f_fmt(r_nearL, 2), nr ? "ABOVE 1" : "NORMAL", nr ? c_warn : c_norm,
+         nr ? "Event risk priced for the next days: wider ranges, no direction edge" : "No near-term event premium")
+    dy = r_dayL > t_near
+    f_row(3, "VIX1D/VIX", f_fmt(r_dayL, 2), dy ? "ABOVE 1" : "NORMAL", dy ? c_warn : c_norm,
+         dy ? "Today priced hot: expect a larger intraday range" : "Today priced normally")
+    bi = r_backL >= t_back
+    f_row(4, "VIX3M/VIX6M", f_fmt(r_backL, 2), bi ? "INVERTED" : "NORMAL", bi ? c_stress : c_norm,
+         bi ? "Stress reaches 3-6 months out: 5-day bounces more likely" : "Longer-dated curve normal")
+    sf = r_sfL >= t_sf
+    sff = r_sfL >= t_sfflat
+    f_row(5, "VIX/VX1", f_fmt(r_sfL, 2), sf ? "BACKWARDATION" : sff ? "FLAT" : "CONTANGO", sf ? c_stress : sff ? c_warn : c_norm,
+         sf ? "Spot above futures: stress regime, wide ranges" : sff ? "Futures premium thin: stress building" : "Normal: long-VIX products bleed")
+    f2 = r_12L >= t_12
+    f2f = r_12L >= t_12flat
+    f_row(6, "VX1/VX2", f_fmt(r_12L, 2), f2 ? "INVERTED" : f2f ? "FLAT" : "CONTANGO", f2 ? c_stress : f2f ? c_warn : c_norm,
+         f2 ? "Front-month fear: volatile, no reliable direction edge" : f2f ? "Futures curve flattening" : "Normal futures curve")
+    st7 = r_ctL > t_steep ? "STEEP CONTANGO" : r_ctL > 0 ? "MILD CONTANGO" : "INVERTED"
+    f_row(7, "VX2/VX1", na(r_ctL) ? "—" : str.tostring(r_ctL, "+0.0;-0.0") + "%", st7, r_ctL > t_steep ? c_norm : r_ctL > 0 ? c_bg : c_stress,
+         r_ctL > t_steep ? "Complacent: roll costs long VIX ~12%/month" : r_ctL > 0 ? "Normal futures curve" : "Futures curve stressed")
+    cap = r_skewL < t_cap
+    sks = r_skewL < t_skew
+    f_row(8, "SDEX/VIX", f_fmt(r_skewL, 2), cap ? "CAPITULATION" : sks ? "STRESS" : "NORMAL", cap ? c_info : sks ? c_warn : c_norm,
+         cap ? "Panic: hist. NQ +2.8% vs normal over 5d (n=14)" : sks ? "High hedging demand: bigger ranges" : "Normal put pricing")
+    sv = r_svL < t_skewvol
+    f_row(9, "SDEX/VOLI", f_fmt(r_svL, 2), sv ? "STRESS" : "NORMAL", sv ? c_warn : c_norm,
+         sv ? "Put protection cheap vs ATM vol: fear is in spot vol" : "Normal")
+    tc = r_tailL >= t_tail
+    f_row(10, "TDEX/SDEX", f_fmt(r_tailL, 2), tc ? "CROWDED" : "NORMAL", tc ? c_warn : c_norm,
+         tc ? "Crash hedges crowded: short-term bounce bias; +2% when it uncrowds" : "Crash hedging normal")
+    ts_ = r_techL >= t_tech
+    f_row(11, "VXN/VIX", f_fmt(r_techL, 2), ts_ ? "TECH STRESS" : "NORMAL", ts_ ? c_stress : c_norm,
+         ts_ ? "Nasdaq vol rich vs S&P: NQ lagged (-2.2% 20d), ~26% wider ranges" : "Tech vol in line with S&P")
     thrNow = s5fdL >= t_thrust and s5min10 <= t_thrlow
-    f_row(gauge, 12, "S5FD", f_fmt(s5fdL, 0), s5fdL <= t_wash ? "WASHOUT" : thrNow ? "THRUST" : "NORMAL",
-         s5fdL <= t_wash ? c_stress : thrNow ? c_norm : c_hdr)
-    f_row(gauge, 13, "IVR / IVP", f_fmt(ivr0, 0) + " / " + f_fmt(ivp0, 0) + "%",
-         ivp0 >= t_ivhigh ? "IV HIGH" : ivp0 <= t_ivlow ? "IV LOW" : "NORMAL", ivp0 >= t_ivhigh ? c_stress : ivp0 <= t_ivlow ? c_info : c_norm)
-    f_row(gauge, 14, "VIX z (30d)", f_fmt(z0, 2), z0 >= t_z ? "SPIKE" : "NORMAL", z0 >= t_z ? c_stress : c_norm)
+    wsh = s5fdL <= t_wash
+    f_row(12, "S5FD", f_fmt(s5fdL, 0), wsh ? "WASHOUT" : thrNow ? "THRUST" : "NORMAL", wsh ? c_stress : thrNow ? c_norm : c_bg,
+         wsh ? "Breadth washed out: gaps filled ~78% of the time" : thrNow ? "Broad rebound: no reliable direction edge" : "Breadth normal")
+    ivh = ivp0 >= t_ivhigh
+    ivl = ivp0 <= t_ivlow
+    f_row(13, "IVR / IVP", f_fmt(ivr0, 0) + " / " + f_fmt(ivp0, 0) + "%", ivh ? "IV HIGH" : ivl ? "IV LOW" : "NORMAL",
+         ivh ? c_stress : ivl ? c_info : c_norm,
+         ivh ? "Vol high vs past year: ranges ~25% above VIX-implied" : ivl ? "Quiet: tighter ranges, fades work better" : "Vol near its yearly norm")
+    spk = z0 >= t_z
+    f_row(14, "VIX z (30d)", f_fmt(z0, 2), spk ? "SPIKE" : "NORMAL", spk ? c_stress : c_norm,
+         spk ? "Fresh VIX spike: wider ranges, no direction edge" : "No VIX spike")
     liveStress = (r_termL >= t_term ? 1 : 0) + (r_nearL > t_near ? 1 : 0) + (r_skewL < t_skew ? 1 : 0) +
          (r_tailL >= t_tail ? 1 : 0) + (r_techL >= t_tech ? 1 : 0) + (ivp0 >= t_ivhigh ? 1 : 0)
-    f_row(gauge, 15, "STRESS FLAGS", str.tostring(liveStress) + "/6", liveStress >= 2 ? "STRESSED" : "CALM",
-         liveStress >= 2 ? c_stress : c_norm)
+    f_row(15, "STRESS FLAGS", str.tostring(liveStress) + "/6", liveStress >= 2 ? "STRESSED" : "CALM", liveStress >= 2 ? c_stress : c_norm,
+         liveStress >= 2 ? "Cut size / widen stops; more two-sided IB days, later highs/lows" : "Normal ranges; the open often marks a day extreme")
 
 if barstate.islast and show_stats
-    ts = f_size(tab_size)
-    b1 = f_s(N_SIG * 4)
-    b2 = f_s(N_SIG * 4 + 1)
+    b1 = f_s(N_SIG * 6)
+    b2 = f_s(N_SIG * 6 + 1)
     hdr = array.from("SIGNAL (" + syminfo.ticker + ", daily)", "LAST", "n", str.tostring(h1) + "d avg", str.tostring(h1) + "d vs all",
-         str.tostring(h2) + "d avg", str.tostring(h2) + "d vs all")
-    for c = 0 to 6
-        table.cell(stats, c, 0, array.get(hdr, c), text_color = c_dim, bgcolor = c_hdr, text_size = ts)
+         str.tostring(h2) + "d avg", str.tostring(h2) + "d vs all", "SINCE SIGNAL", "VS AVG PATH")
+    for c = 0 to 8
+        f_cell(stats, c, 0, array.get(hdr, c), c_dim, c_head, stats_size, c == 0)
     for i = 0 to N_SIG - 1
-        a1 = f_s(i * 4 + 2)
-        a2 = f_s(i * 4 + 3)
+        a1 = f_s(i * 6 + 2)
+        a2 = f_s(i * 6 + 3)
         e1 = a1 - b1
         e2 = a2 - b2
-        ago = f_s(i * 4 + 1)
-        table.cell(stats, 0, i + 1, array.get(sig_name, i), text_color = c_txt, bgcolor = c_hdr, text_size = ts, text_halign = text.align_left)
-        table.cell(stats, 1, i + 1, na(ago) ? "—" : str.tostring(ago, "0") + "d ago", text_color = not na(ago) and ago <= h1 ? c_warn : c_dim,
-             bgcolor = c_hdr, text_size = ts)
-        table.cell(stats, 2, i + 1, na(f_s(i * 4)) ? "—" : str.tostring(f_s(i * 4), "0"), text_color = c_dim, bgcolor = c_hdr, text_size = ts)
-        table.cell(stats, 3, i + 1, na(a1) ? "—" : str.tostring(a1, "+0.0;-0.0") + "%", text_color = c_txt, bgcolor = c_hdr, text_size = ts)
-        table.cell(stats, 4, i + 1, na(e1) ? "—" : str.tostring(e1, "+0.0;-0.0") + "%", text_color = c_txt,
-             bgcolor = na(e1) ? c_hdr : e1 > 0 ? color.new(c_norm, 40) : color.new(c_stress, 40), text_size = ts)
-        table.cell(stats, 5, i + 1, na(a2) ? "—" : str.tostring(a2, "+0.0;-0.0") + "%", text_color = c_txt, bgcolor = c_hdr, text_size = ts)
-        table.cell(stats, 6, i + 1, na(e2) ? "—" : str.tostring(e2, "+0.0;-0.0") + "%", text_color = c_txt,
-             bgcolor = na(e2) ? c_hdr : e2 > 0 ? color.new(c_norm, 40) : color.new(c_stress, 40), text_size = ts)
-    ft = f_s(N_SIG * 4 + 2)
+        ago = f_s(i * 6 + 1)
+        since = f_s(i * 6 + 4)
+        path = f_s(i * 6 + 5)
+        dev = since - path
+        f_cell(stats, 0, i + 1, array.get(sig_name, i), c_txt, c_bg, stats_size, true)
+        f_cell(stats, 1, i + 1, na(ago) ? "—" : str.tostring(ago, "0") + "d ago", not na(ago) and ago <= h2 ? c_warn : c_dim, c_bg, stats_size)
+        f_cell(stats, 2, i + 1, na(f_s(i * 6)) ? "—" : str.tostring(f_s(i * 6), "0"), c_dim, c_bg, stats_size)
+        f_cell(stats, 3, i + 1, f_pct(a1), c_txt, c_bg, stats_size)
+        f_cell(stats, 4, i + 1, f_pct(e1), c_txt, na(e1) ? c_bg : color.new(e1 > 0 ? c_norm : c_stress, light ? 75 : 40), stats_size)
+        f_cell(stats, 5, i + 1, f_pct(a2), c_txt, c_bg, stats_size)
+        f_cell(stats, 6, i + 1, f_pct(e2), c_txt, na(e2) ? c_bg : color.new(e2 > 0 ? c_norm : c_stress, light ? 75 : 40), stats_size)
+        f_cell(stats, 7, i + 1, na(since) ? "—" : f_pct(since) + " (" + str.tostring(ago, "0") + "d)", c_txt, c_bg, stats_size)
+        f_cell(stats, 8, i + 1, na(dev) ? "—" : (dev >= 0 ? "ahead " : "behind ") + str.tostring(math.abs(dev), "0.0") + "%  (avg " + f_pct(path) + ")",
+             c_txt, na(dev) ? c_bg : color.new(dev >= 0 ? c_norm : c_stress, light ? 75 : 40), stats_size)
+    ft = f_s(N_SIG * 6 + 2)
     foot = "All days: " + f_fmt(b1, 2) + "% / " + f_fmt(b2, 2) + "%  ·  since " +
-         (na(ft) ? "—" : str.format_time(int(ft), "yyyy-MM-dd")) + "  ·  full daily history  ·  entry at the close the day a signal fires"
-    table.merge_cells(stats, 0, N_SIG + 1, 6, N_SIG + 1)
-    table.cell(stats, 0, N_SIG + 1, foot, text_color = c_dim, bgcolor = c_hdr, text_size = ts, text_halign = text.align_left)
+         (na(ft) ? "—" : str.format_time(int(ft), "yyyy-MM-dd")) + "  ·  entry at the close the day a signal fires  ·  " +
+         "since / avg path shown for signals in the last " + str.tostring(h2) + " days"
+    table.merge_cells(stats, 0, N_SIG + 1, 8, N_SIG + 1)
+    f_cell(stats, 0, N_SIG + 1, foot, c_dim, c_head, stats_size, true)
