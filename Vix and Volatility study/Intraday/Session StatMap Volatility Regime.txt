@@ -376,7 +376,7 @@ f_tpos(p) =>
 f_tsize(s) =>
     s == "Tiny" ? size.tiny : s == "Normal" ? size.normal : s == "Large" ? size.large : size.small
 
-var table tbl = table.new(f_tpos(tab_pos), 5, 16, bgcolor = c_bg, border_color = c_border, border_width = 1,
+var table tbl = table.new(f_tpos(tab_pos), 2, 9, bgcolor = c_bg, border_color = c_border, border_width = 1,
      frame_color = c_border, frame_width = 1)
 
 f_cell(int c, int r, string txt, color tc, color bg, bool left = false) =>
@@ -398,65 +398,28 @@ if barstate.islast and show_table
     vol = f_h(0)
     O = na(s_open) ? close : s_open
     f = na(vol) ? na : O * vol / 100
+    n = f_h(3)
+    bull = f_h(16)
+    nBull = na(n) or na(bull) ? na : math.round(n * bull / 100)
+    avgRange = na(f_h(20)) or na(f_h(21)) ? na : (f_h(20) + f_h(21)) * f
     regName = na(reg) or reg < 0 ? "n/a" : reg == 1 ? "STRESSED" : "CALM"
-    nUsed = f_h(3)
-    sample = (na(nUsed) ? "—" : str.tostring(nUsed, "0")) + (f_h(17) == 1 ? " sessions (all regimes: too few " + regName + ")" : " " + regName + " sessions")
-    // title and regime
-    table.merge_cells(tbl, 0, 0, 4, 0)
-    f_cell(0, 0, "SESSION STATMAP · " + sessName + " · " + syminfo.ticker, c_txt, c_head, true)
-    table.merge_cells(tbl, 0, 1, 4, 1)
-    f_cell(0, 1, "Warning lights at prior close: " + (na(fl) or fl < 0 ? "n/a" : str.tostring(fl, "0") + "/6") + "  ·  " + regName +
-         "  ·  levels from the last " + sample, color.white, na(reg) or reg < 0 ? c_dim : reg == 1 ? c_stress : c_norm, true)
-    // levels
-    hdr = array.from("LEVEL", "FROM OPEN", "PRICE ↑", "PRICE ↓", "WHAT IT MEANS")
-    for c = 0 to 4
-        f_cell(c, 2, array.get(hdr, c), c_dim, c_head, c == 0)
-    nearR = str.tostring(100 - q_lo, "0") + "% reach"
-    farR  = str.tostring(100 - q_hi, "0") + "% reach"
-    names = array.from("Manip · " + nearR, "Manip · median", "Manip · " + farR, "Dist · " + nearR, "Dist · median", "Dist · " + farR)
-    idx   = array.from(6, 4, 7, 8, 5, 9)
-    means = array.from("Most sessions pull back at least this far against their final direction",
-         "Typical shake-out against the session's final direction",
-         "Deep shake-out: only " + str.tostring(100 - q_hi, "0") + "% of sessions went this far against",
-         "Most sessions travel at least this far in their direction",
-         "Typical move in the session's direction: a common target",
-         "Extended move: only " + str.tostring(100 - q_hi, "0") + "% of sessions went this far")
-    d = close - O
-    c_hit = color.new(#f7a21b, light ? 75 : 45)
-    for i = 0 to 5
-        dist = f_h(array.get(idx, i)) * f
-        upHit = not na(dist) and not na(s_hi) and s_hi >= O + dist
-        dnHit = not na(dist) and not na(s_lo) and s_lo <= O - dist
-        f_cell(0, i + 3, array.get(names, i), c_txt, c_bg, true)
-        f_cell(1, i + 3, na(dist) ? "—" : "±" + f_pts(dist), c_txt, c_bg)
-        f_cell(2, i + 3, f_px(O + dist) + (upHit ? "  ✓" : ""), upHit ? c_txt : c_dim, upHit ? c_hit : c_bg)
-        f_cell(3, i + 3, f_px(O - dist) + (dnHit ? "  ✓" : ""), dnHit ? c_txt : c_dim, dnHit ? c_hit : c_bg)
-        f_cell(4, i + 3, array.get(means, i), c_dim, c_bg, true)
-    // live position
-    table.merge_cells(tbl, 0, 9, 4, 9)
-    f_cell(0, 9, "NOW: " + (d >= 0 ? "+" : "") + f_pts(d) + " pts from the session open (" + f_px(O) + ")  ·  session range " + f_px(s_lo) + " – " + f_px(s_hi) + "  ·  ✓ = level already touched this session",
-         c_txt, c_head, true)
-    // how sessions closed
-    table.merge_cells(tbl, 0, 10, 4, 10)
-    f_cell(0, 10, "Closed beyond the median manip line: " + f_p(f_h(10)) + " above / " + f_p(f_h(11)) + " below → " +
-         f_p(nz(f_h(10)) + nz(f_h(11))) + " of sessions ended well away from the open (the open rarely holds as the close)", c_txt, c_bg, true)
-    table.merge_cells(tbl, 0, 11, 4, 11)
-    f_cell(0, 11, "Closed beyond the median dist line: " + f_p(f_h(12)) + " above / " + f_p(f_h(13)) + " below → price often reaches the median dist line but rarely closes beyond it: a target, not a breakout level",
-         c_txt, c_bg, true)
-    table.merge_cells(tbl, 0, 12, 4, 12)
-    f_cell(0, 12, "Closed higher than they opened: " + f_p(f_h(16)), c_txt, c_bg, true)
-    // adjusted vs original
-    rM = f_h(14)
-    rD = f_h(15)
-    aM = f_h(4) * f
-    aD = f_h(5) * f
-    table.merge_cells(tbl, 0, 13, 4, 13)
-    f_cell(0, 13, "Original StatMap (last " + str.tostring(raw_n) + " sessions, any regime, no vol adjustment): manip " + f_pts(rM) + " · dist " + f_pts(rD) +
-         "  →  adjusted levels are ×" + (na(rM) or rM == 0 or na(aM) ? "—" : str.tostring(aM / rM, "0.00")) + " / ×" +
-         (na(rD) or rD == 0 or na(aD) ? "—" : str.tostring(aD / rD, "0.00")), c_txt, c_bg, true)
-    ft = f_h(19)
-    table.merge_cells(tbl, 0, 14, 4, 14)
-    f_cell(0, 14, "Manip = the move against the session's final direction from the open; dist = the move in its direction. X% reach = X% of matched sessions went at least this far. " +
-         "Adjusted = matched sessions in implied-move units × today's " + str.replace_all(str.replace_all(vol_symbol, "CBOE:", ""), "NASDAQ:", "") +
-         ".  History: " + hist_res + "-min bars, " + (na(f_h(18)) ? "—" : str.tostring(f_h(18), "0")) + " sessions since " +
-         (na(ft) ? "—" : str.format_time(int(ft), "yyyy-MM-dd", tz)), c_dim, c_head, true)
+    regTxt = (f_h(17) == 1 ? "ALL REGIMES" : regName) + (na(fl) or fl < 0 ? "" : " " + str.tostring(fl, "0") + "/6")
+    f_cell(0, 0, sessName + " · " + regTxt, c_txt, c_head)
+    f_cell(1, 0, "Sessions: " + (na(n) ? "—" : str.tostring(n, "0")), c_txt, c_head)
+    f_cell(0, 1, "Bullish", c_txt, c_bg)
+    f_cell(1, 1, na(nBull) ? "—" : str.tostring(nBull, "0"), c_txt, c_bg)
+    f_cell(0, 2, "Bearish", c_txt, c_bg)
+    f_cell(1, 2, na(nBull) ? "—" : str.tostring(n - nBull, "0"), c_txt, c_bg)
+    f_cell(0, 3, "% Session Closes Above Manip", c_txt, c_bg)
+    f_cell(1, 3, f_p(f_h(10)), c_txt, c_bg)
+    f_cell(0, 4, "% Session Closes Below Manip", c_txt, c_bg)
+    f_cell(1, 4, f_p(f_h(11)), c_txt, c_bg)
+    f_cell(0, 5, "% Session Closes Above Dist", c_txt, c_bg)
+    f_cell(1, 5, f_p(f_h(12)), c_txt, c_bg)
+    f_cell(0, 6, "% Session Closes Below Dist", c_txt, c_bg)
+    f_cell(1, 6, f_p(f_h(13)), c_txt, c_bg)
+    f_cell(0, 7, "Avg Session Range", c_txt, c_bg)
+    f_cell(1, 7, f_pts(avgRange), c_txt, c_bg)
+    table.merge_cells(tbl, 0, 8, 1, 8)
+    f_cell(0, 8, "Matched " + regName + " sessions, scaled to today's " + str.replace_all(str.replace_all(vol_symbol, "CBOE:", ""), "NASDAQ:", ""),
+         c_dim, c_head)
