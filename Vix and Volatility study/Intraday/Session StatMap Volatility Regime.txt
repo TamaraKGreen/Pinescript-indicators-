@@ -426,9 +426,6 @@ if barstate.islast and show_table and tab_mode == "Simple"
     f_cell(0, 8, "Matched " + regName + " sessions, scaled to today's " + str.replace_all(str.replace_all(vol_symbol, "CBOE:", ""), "NASDAQ:", ""),
          c_dim, c_head)
 
-f_px(float x) =>
-    na(x) ? "—" : str.tostring(x, format.mintick)
-
 if barstate.islast and show_table and tab_mode == "Detailed"
     reg = f_h(1)
     fl = f_h(2)
