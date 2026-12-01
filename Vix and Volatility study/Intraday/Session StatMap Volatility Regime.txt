@@ -53,11 +53,12 @@ t_iv    = input.float(90,   "Flag: VolDex IV percentile ≥", group = g_VOL)
 iv_len  = input.int(252,    "IV percentile lookback (days)", group = g_VOL)
 
 var g_LV = "========= Levels =========="
-q_lo  = input.float(25, "Lower quantile (%)", minval = 0, maxval = 100, step = 5, group = g_LV)
-q_hi  = input.float(75, "Upper quantile (%)", minval = 0, maxval = 100, step = 5, group = g_LV)
+q_lo  = input.float(25, "Near level: percentile (25 = reached by 75% of sessions)", minval = 0, maxval = 100, step = 5, group = g_LV)
+q_hi  = input.float(75, "Far level: percentile (75 = reached by 25% of sessions)", minval = 0, maxval = 100, step = 5, group = g_LV)
 show_q   = input.bool(true, "Show quantile levels", group = g_LV)
 show_raw = input.bool(false, "Show unadjusted (original) median levels, dotted", group = g_LV)
 show_lbl = input.bool(true, "Show labels", group = g_LV)
+lbl_size = input.string("Tiny", "Label size", options = ["Tiny", "Small", "Normal", "Large"], group = g_LV)
 c_open  = input.color(#808080, "Open", group = g_LV)
 c_man   = input.color(#9c27b0, "Manipulation", group = g_LV)
 c_dist  = input.color(#2962ff, "Distribution", group = g_LV)
@@ -72,6 +73,9 @@ show_table = input.bool(true, "Show table", group = g_TAB)
 tab_pos    = input.string("Bottom Right", "Position", options = ["Top Right", "Top Center", "Top Left", "Middle Right", "Middle Left",
      "Bottom Right", "Bottom Center", "Bottom Left"], group = g_TAB)
 tab_size   = input.string("Small", "Text size", options = ["Tiny", "Small", "Normal", "Large"], group = g_TAB)
+
+f_lsize(string s) =>
+    s == "Small" ? size.small : s == "Normal" ? size.normal : s == "Large" ? size.large : size.tiny
 
 // ===================================================================================================================
 // Session window (minutes after midnight, New York)
@@ -273,7 +277,7 @@ f_line(float y, int x0, color c, string st, string txt, int w) =>
     if not na(y)
         array.push(sL, line.new(x0, y, x0 + 1, y, color = c, style = st, width = w))
         if show_lbl and txt != ""
-            array.push(sB, label.new(x0 + 1, y, txt, style = label.style_label_left, color = color.new(c, 100), textcolor = c, size = size.tiny))
+            array.push(sB, label.new(x0 + 1, y, txt, style = label.style_label_left, color = color.new(c, 100), textcolor = c, size = f_lsize(lbl_size)))
     true
 
 f_box(float y1, float y2, int x0, color c) =>
@@ -311,7 +315,7 @@ if sStartBar
             for k = 6 to 9
                 y = f_h(k) * f
                 col = k <= 7 ? c_man : c_dist
-                nm = (k <= 7 ? "manip " : "dist ") + str.tostring(k % 2 == 0 ? q_lo : q_hi, "0") + "%"
+                nm = (k <= 7 ? "manip " : "dist ") + str.tostring(100 - (k % 2 == 0 ? q_lo : q_hi), "0") + "% reach"
                 f_line(O + y, x0, color.new(col, 40), line.style_dashed, f_lt(nm + " ↑", y), 1)
                 f_line(O - y, x0, color.new(col, 40), line.style_dashed, f_lt(nm + " ↓", -y), 1)
         if show_raw
@@ -365,7 +369,7 @@ f_tpos(p) =>
 f_tsize(s) =>
     s == "Tiny" ? size.tiny : s == "Normal" ? size.normal : s == "Large" ? size.large : size.small
 
-var table tbl = table.new(f_tpos(tab_pos), 3, 12, bgcolor = c_bg, border_color = c_border, border_width = 1,
+var table tbl = table.new(f_tpos(tab_pos), 5, 16, bgcolor = c_bg, border_color = c_border, border_width = 1,
      frame_color = c_border, frame_width = 1)
 
 f_cell(int c, int r, string txt, color tc, color bg, bool left = false) =>
@@ -378,6 +382,9 @@ f_p(float x) =>
 f_pts(float x) =>
     na(x) ? "—" : str.tostring(x, format.mintick)
 
+f_px(float x) =>
+    na(x) ? "—" : str.tostring(x, format.mintick)
+
 if barstate.islast and show_table
     reg = f_h(1)
     fl = f_h(2)
@@ -385,40 +392,63 @@ if barstate.islast and show_table
     O = na(s_open) ? close : s_open
     f = na(vol) ? na : O * vol / 100
     regName = na(reg) or reg < 0 ? "n/a" : reg == 1 ? "STRESSED" : "CALM"
-    table.merge_cells(tbl, 0, 0, 2, 0)
+    nUsed = f_h(3)
+    sample = (na(nUsed) ? "—" : str.tostring(nUsed, "0")) + (f_h(17) == 1 ? " sessions (all regimes: too few " + regName + ")" : " " + regName + " sessions")
+    // title and regime
+    table.merge_cells(tbl, 0, 0, 4, 0)
     f_cell(0, 0, "SESSION STATMAP · " + sessName + " · " + syminfo.ticker, c_txt, c_head, true)
-    table.merge_cells(tbl, 0, 1, 2, 1)
-    f_cell(0, 1, "Flags at prior close: " + (na(fl) or fl < 0 ? "n/a" : str.tostring(fl, "0") + "/6") + "  ·  " + regName,
-         color.white, na(reg) or reg < 0 ? c_dim : reg == 1 ? c_stress : c_norm, true)
-    f_cell(0, 2, "", c_dim, c_head, true)
-    f_cell(1, 2, "ADJUSTED", c_dim, c_head)
-    f_cell(2, 2, "RAW (last " + str.tostring(raw_n) + ")", c_dim, c_head)
-    f_cell(0, 3, "Median manipulation", c_txt, c_bg, true)
-    f_cell(1, 3, f_pts(f_h(4) * f), c_txt, c_bg)
-    f_cell(2, 3, f_pts(f_h(14)), c_dim, c_bg)
-    f_cell(0, 4, "Median distribution", c_txt, c_bg, true)
-    f_cell(1, 4, f_pts(f_h(5) * f), c_txt, c_bg)
-    f_cell(2, 4, f_pts(f_h(15)), c_dim, c_bg)
-    f_cell(0, 5, "Manipulation " + str.tostring(q_lo, "0") + "-" + str.tostring(q_hi, "0") + "%", c_txt, c_bg, true)
-    f_cell(1, 5, f_pts(f_h(6) * f) + " – " + f_pts(f_h(7) * f), c_txt, c_bg)
-    f_cell(2, 5, "", c_dim, c_bg)
-    f_cell(0, 6, "Distribution " + str.tostring(q_lo, "0") + "-" + str.tostring(q_hi, "0") + "%", c_txt, c_bg, true)
-    f_cell(1, 6, f_pts(f_h(8) * f) + " – " + f_pts(f_h(9) * f), c_txt, c_bg)
-    f_cell(2, 6, "", c_dim, c_bg)
-    f_cell(0, 7, "Closes above +manip / below -manip", c_txt, c_bg, true)
-    f_cell(1, 7, f_p(f_h(10)) + " / " + f_p(f_h(11)), c_txt, c_bg)
-    f_cell(2, 7, "", c_dim, c_bg)
-    f_cell(0, 8, "Closes above +dist / below -dist", c_txt, c_bg, true)
-    f_cell(1, 8, f_p(f_h(12)) + " / " + f_p(f_h(13)), c_txt, c_bg)
-    f_cell(2, 8, "", c_dim, c_bg)
-    f_cell(0, 9, "Bullish sessions", c_txt, c_bg, true)
-    f_cell(1, 9, f_p(f_h(16)), c_txt, c_bg)
-    f_cell(2, 9, "", c_dim, c_bg)
-    f_cell(0, 10, "Matched sessions", c_txt, c_bg, true)
-    f_cell(1, 10, (na(f_h(3)) ? "—" : str.tostring(f_h(3), "0")) + (f_h(17) == 1 ? " (all regimes)" : " " + regName), c_txt, c_bg)
-    f_cell(2, 10, "", c_dim, c_bg)
+    table.merge_cells(tbl, 0, 1, 4, 1)
+    f_cell(0, 1, "Warning lights at prior close: " + (na(fl) or fl < 0 ? "n/a" : str.tostring(fl, "0") + "/6") + "  ·  " + regName +
+         "  ·  levels from the last " + sample, color.white, na(reg) or reg < 0 ? c_dim : reg == 1 ? c_stress : c_norm, true)
+    // levels
+    hdr = array.from("LEVEL", "FROM OPEN", "PRICE ↑", "PRICE ↓", "WHAT IT MEANS")
+    for c = 0 to 4
+        f_cell(c, 2, array.get(hdr, c), c_dim, c_head, c == 0)
+    nearR = str.tostring(100 - q_lo, "0") + "% reach"
+    farR  = str.tostring(100 - q_hi, "0") + "% reach"
+    names = array.from("Pullback · " + nearR, "Pullback · median", "Pullback · " + farR, "Move · " + nearR, "Move · median", "Move · " + farR)
+    idx   = array.from(6, 4, 7, 8, 5, 9)
+    means = array.from("Most sessions pull back at least this far against their final direction",
+         "Typical shake-out against the session's final direction",
+         "Deep shake-out: only " + str.tostring(100 - q_hi, "0") + "% of sessions went this far against",
+         "Most sessions travel at least this far in their direction",
+         "Typical move in the session's direction: a common target",
+         "Extended move: only " + str.tostring(100 - q_hi, "0") + "% of sessions went this far")
+    d = close - O
+    for i = 0 to 5
+        dist = f_h(array.get(idx, i)) * f
+        reached = not na(dist) and math.abs(d) >= dist
+        rowBg = reached ? color.new(#f7a21b, light ? 80 : 50) : c_bg
+        f_cell(0, i + 3, array.get(names, i) + (reached ? "  ✓" : ""), i < 3 ? c_txt : c_txt, rowBg, true)
+        f_cell(1, i + 3, na(dist) ? "—" : "±" + f_pts(dist), c_txt, rowBg)
+        f_cell(2, i + 3, f_px(O + dist), c_dim, rowBg)
+        f_cell(3, i + 3, f_px(O - dist), c_dim, rowBg)
+        f_cell(4, i + 3, array.get(means, i), c_dim, rowBg, true)
+    // live position
+    table.merge_cells(tbl, 0, 9, 4, 9)
+    f_cell(0, 9, "NOW: " + (d >= 0 ? "+" : "") + f_pts(d) + " pts from the session open (" + f_px(O) + ").  ✓ = this session has already moved that far from the open.",
+         c_txt, c_head, true)
+    // how sessions closed
+    table.merge_cells(tbl, 0, 10, 4, 10)
+    f_cell(0, 10, "Closed beyond the median pullback line: " + f_p(f_h(10)) + " above / " + f_p(f_h(11)) + " below → " +
+         f_p(nz(f_h(10)) + nz(f_h(11))) + " of sessions ended well away from the open", c_txt, c_bg, true)
+    table.merge_cells(tbl, 0, 11, 4, 11)
+    f_cell(0, 11, "Closed beyond the median move line: " + f_p(f_h(12)) + " above / " + f_p(f_h(13)) + " below → the median move is usually reached but rarely closed beyond",
+         c_txt, c_bg, true)
+    table.merge_cells(tbl, 0, 12, 4, 12)
+    f_cell(0, 12, "Closed higher than they opened: " + f_p(f_h(16)), c_txt, c_bg, true)
+    // adjusted vs original
+    rM = f_h(14)
+    rD = f_h(15)
+    aM = f_h(4) * f
+    aD = f_h(5) * f
+    table.merge_cells(tbl, 0, 13, 4, 13)
+    f_cell(0, 13, "Original StatMap (last " + str.tostring(raw_n) + " sessions, any regime, no vol adjustment): pullback " + f_pts(rM) + " · move " + f_pts(rD) +
+         "  →  adjusted levels are ×" + (na(rM) or rM == 0 or na(aM) ? "—" : str.tostring(aM / rM, "0.00")) + " / ×" +
+         (na(rD) or rD == 0 or na(aD) ? "—" : str.tostring(aD / rD, "0.00")), c_txt, c_bg, true)
     ft = f_h(19)
-    table.merge_cells(tbl, 0, 11, 2, 11)
-    f_cell(0, 11, "History: " + hist_res + "-min bars in a daily request, " + (na(f_h(18)) ? "—" : str.tostring(f_h(18), "0")) +
-         " sessions since " + (na(ft) ? "—" : str.format_time(int(ft), "yyyy-MM-dd", tz)) + "  ·  adjusted = implied-move units × today's " +
-         str.replace_all(str.replace_all(vol_symbol, "CBOE:", ""), "NASDAQ:", ""), c_dim, c_head, true)
+    table.merge_cells(tbl, 0, 14, 4, 14)
+    f_cell(0, 14, "Pullback = manipulation (move against the session's final direction); move = distribution (move in its direction). " +
+         "Adjusted = matched sessions in implied-move units × today's " + str.replace_all(str.replace_all(vol_symbol, "CBOE:", ""), "NASDAQ:", "") +
+         ".  History: " + hist_res + "-min bars, " + (na(f_h(18)) ? "—" : str.tostring(f_h(18), "0")) + " sessions since " +
+         (na(ft) ? "—" : str.format_time(int(ft), "yyyy-MM-dd", tz)), c_dim, c_head, true)

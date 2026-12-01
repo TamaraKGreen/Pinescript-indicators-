@@ -41,11 +41,12 @@ t_calm  = input.float(0.90, "Calm: VIX/VIX3M below", step = 0.01, group = g_VOL)
 t_str   = input.float(1.00, "Stressed: VIX/VIX3M at or above", step = 0.01, group = g_VOL)
 
 var g_LV = "========= Levels =========="
-q_lo  = input.float(25, "Lower quantile (%)", minval = 0, maxval = 100, step = 5, group = g_LV)
-q_hi  = input.float(75, "Upper quantile (%)", minval = 0, maxval = 100, step = 5, group = g_LV)
+q_lo  = input.float(25, "Near level: percentile (25 = reached by 75% of sessions)", minval = 0, maxval = 100, step = 5, group = g_LV)
+q_hi  = input.float(75, "Far level: percentile (75 = reached by 25% of sessions)", minval = 0, maxval = 100, step = 5, group = g_LV)
 show_q   = input.bool(true, "Show quantile levels", group = g_LV)
 show_raw = input.bool(false, "Show unadjusted (original) median levels, dotted", group = g_LV)
 show_lbl = input.bool(true, "Show labels", group = g_LV)
+lbl_size = input.string("Tiny", "Label size", options = ["Tiny", "Small", "Normal", "Large"], group = g_LV)
 c_open  = input.color(#808080, "Open", group = g_LV)
 c_man   = input.color(#9c27b0, "Manipulation", group = g_LV)
 c_dist  = input.color(#2962ff, "Distribution", group = g_LV)
@@ -60,6 +61,9 @@ show_table = input.bool(true, "Show table", group = g_TAB)
 tab_pos    = input.string("Bottom Right", "Position", options = ["Top Right", "Top Center", "Top Left", "Middle Right", "Middle Left",
      "Bottom Right", "Bottom Center", "Bottom Left"], group = g_TAB)
 tab_size   = input.string("Small", "Text size", options = ["Tiny", "Small", "Normal", "Large"], group = g_TAB)
+
+f_lsize(string s) =>
+    s == "Small" ? size.small : s == "Normal" ? size.normal : s == "Large" ? size.large : size.tiny
 
 // ===================================================================================================================
 // Helpers
@@ -205,7 +209,7 @@ f_line(float y, int x0, color c, string st, string txt, int w, array<line> keepL
     if not na(y)
         array.push(keepL, line.new(x0, y, x0 + 1, y, color = c, style = st, width = w))
         if show_lbl and txt != ""
-            array.push(keepB, label.new(x0 + 1, y, txt, style = label.style_label_left, color = color.new(c, 100), textcolor = c, size = size.tiny))
+            array.push(keepB, label.new(x0 + 1, y, txt, style = label.style_label_left, color = color.new(c, 100), textcolor = c, size = f_lsize(lbl_size)))
     true
 
 f_box(float y1, float y2, int x0, color c, array<box> keepX) =>
@@ -249,7 +253,7 @@ f_drawTF(array<float> h, string name, array<line> keepL, array<label> keepB, arr
             for k = 6 to 9
                 y = f_g(h, k) * f
                 col = k <= 7 ? c_man : c_dist
-                nm = name + (k <= 7 ? " manip " : " dist ") + str.tostring(k % 2 == 0 ? q_lo : q_hi, "0") + "%"
+                nm = name + (k <= 7 ? " manip " : " dist ") + str.tostring(100 - (k % 2 == 0 ? q_lo : q_hi), "0") + "% reach"
                 f_line(O + y, x0, color.new(col, 40), line.style_dashed, f_lt(nm + " ↑", y), 1, keepL, keepB)
                 f_line(O - y, x0, color.new(col, 40), line.style_dashed, f_lt(nm + " ↓", -y), 1, keepL, keepB)
         if show_raw
