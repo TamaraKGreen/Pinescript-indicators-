@@ -1,0 +1,148 @@
+SESSION STATMAP - VOLATILITY REGIME
+
+Maps how far price typically travels from a session's open, both against the session's final direction and with it, using the history of your own chart symbol. Unlike a plain statistical map, the levels are adjusted for today's volatility and built only from past sessions that had a similar volatility backdrop.
+
+All statistics are calculated live with request.security(). Nothing is hard-coded, so the levels update every session.
+
+
+THE IDEA IN ONE MINUTE
+
+Every session opens, moves one way, moves the other way, and closes somewhere. Looking back at hundreds of sessions, two distances keep showing up:
+
+Manipulation ("manip") - how far price moved AGAINST the session's final direction, measured from the open.
+  On a session that closed higher: open minus the low.
+  On a session that closed lower: the high minus the open.
+  Think of it as the shake-out or false move before the real one.
+
+Distribution ("dist") - how far price moved IN the session's final direction, measured from the open.
+  On a session that closed higher: the high minus the open.
+  On a session that closed lower: the open minus the low.
+  Think of it as the real move.
+
+Because you do not know in advance which way the session will close, the levels are drawn both above and below the open.
+
+
+WHY ADJUST FOR VOLATILITY?
+
+A plain statistical map averages the last few dozen sessions in points. That causes two problems:
+
+1. Points are not comparable over time. A 100-point move on NQ in a calm week is a big move. In a panicky week it is ordinary. Averaging them together gives levels that are too wide on quiet days and too tight on wild days.
+
+2. Calm and stressed markets behave differently. In stressed markets sessions shake out further and travel further. Mixing both together blurs the picture.
+
+This version fixes both:
+
+- Each past session's distances are measured in "implied moves": the distance divided by the move the options market was expecting that day (from VXN on NQ / MNQ, VIX otherwise). Today's levels are then converted back to points using today's volatility index. When volatility is high, levels widen. When it is low, they tighten.
+
+- Only past sessions from the SAME volatility regime are used. The regime comes from six warning lights read at the prior daily close (see below). If fewer than 30 matching sessions exist, the script falls back to all sessions and says so.
+
+
+THE SIX WARNING LIGHTS (REGIME)
+
+1. VIX/VIX3M at or above 1: short-term fear is higher than three-month fear (curve inverted).
+2. VIX9D/VIX above 1: an event in the next few days is being priced.
+3. SkewDex/VIX below 3: traders are paying up for downside protection.
+4. TailDex/SkewDex at or above 0.29: crash protection is crowded.
+5. VXN/VIX at or above 1.37: Nasdaq-specific stress.
+6. VolDex IV percentile at or above 90: volatility is high compared with the past year.
+
+Two or more lights = STRESSED. Fewer = CALM. The number of lights needed can be changed.
+
+
+WHAT YOU SEE ON THE CHART
+
+- Session open (dotted grey) with its price.
+- Manipulation levels (purple) above and below the open:
+  - solid line = median (half of matched sessions went this far against their direction),
+  - dashed lines = "75% reach" (closer) and "25% reach" (further).
+- Distribution levels (blue) above and below the open, with the same median and reach lines.
+- Shading between the mean and the median of each distance. Where the mean sits well beyond the median, a few large sessions are stretching the average.
+- Optional dotted lines for the original, unadjusted levels (last 60 sessions in points), for comparison.
+
+Every label shows the level name and its distance from the open in points, for example "dist ↑ median +405.00".
+
+How to read "X% reach":
+- "75% reach" = 3 out of 4 matched sessions moved at least this far. A near, common level.
+- "median" = half of matched sessions moved this far.
+- "25% reach" = only 1 in 4 moved this far. A stretched level.
+
+Lines start at the session open and follow price, extending a few bars beyond the current bar. Past sessions stop at their last bar.
+
+
+THE TABLE
+
+Choose Simple (default) or Detailed in the settings.
+
+SIMPLE
+Header - session, regime and number of lights, and how many matched sessions the numbers come from.
+Bullish / Bearish - how many matched sessions closed above / below their open.
+% Session Closes Above Manip / Below Manip - share of matched sessions that closed beyond the median manipulation line above / below the open.
+% Session Closes Above Dist / Below Dist - share that closed beyond the median distribution line.
+Avg Session Range - average high-to-low range of matched sessions, in points at today's volatility.
+
+DETAILED
+Header - session, regime, lights and sample size (n), coloured by regime.
+Level rows - each level with its distance from the open (± PTS) and its price above (UP) and below (DOWN). A level that has already been touched this session turns amber with a ✓.
+Close beyond manip / dist - the same close statistics as the simple table.
+Bullish sessions - share of matched sessions that closed higher.
+vs original StatMap - how much wider (above 1) or tighter (below 1) the adjusted median levels are than the unadjusted ones.
+
+
+HOW TO INTERPRET IT
+
+The open rarely holds. If most matched sessions closed beyond the median manipulation line, expect the session to end well away from the open, not near it.
+
+Manipulation levels = where shake-outs typically stop.
+- Price pulling back to the "75% reach" or median manipulation level against an earlier move is normal behaviour, not necessarily a reversal.
+- Beyond the "25% reach" manipulation level, the move against is unusually deep. Either the session is turning, or it is an unusual day.
+
+Distribution levels = where the real move typically runs to.
+- The median distribution level is reached often but closed beyond much less often. It works better as a target or take-profit area than as a breakout level.
+- Beyond the "25% reach" distribution level the session is stretched. Chasing further gets less attractive.
+
+Regime matters. In stressed regimes, expect deeper shake-outs and bigger moves. The adjusted levels already account for this, which is why they can sit well beyond the original StatMap's levels.
+
+
+A SIMPLE ROUTINE
+
+1. At the session open, check the regime in the table header and the sample size.
+2. Note the median manipulation and median distribution lines on both sides.
+3. Early in the session: treat moves to the manipulation levels as normal noise. Avoid reading too much into them.
+4. Once the session shows its direction: use the median distribution line as a first target and the "25% reach" line as a stretched target.
+5. Use the ✓ marks (Detailed table) to see what has already been reached.
+
+
+INPUTS AND SETTINGS
+
+Session
+- Session: New York RTH (09:30-16:00), New York Futures (08:00-17:00), London (02:00-08:00), Asia (19:00-02:00), Midnight to 5pm, or Custom (New York time).
+- History resolution: 30 minutes (default, about 8 years of history where available) or 15 minutes (about 4 years). Session start and end times must fall on the chosen resolution.
+- Matched sessions used: how many of the most recent matching sessions to use (250 by default).
+- Unadjusted comparison: number of sessions for the original-style levels (60 by default).
+- Min matched sessions: below this, all regimes are used (30 by default).
+- Keep drawings for the last N sessions.
+
+Volatility
+- Volatility index: Auto (VXN on NQ / MNQ, VIX otherwise) or Custom.
+- Stressed = at least this many lights (2 by default).
+- Symbols and thresholds for the six warning lights, and the IV percentile lookback.
+
+Levels
+- Near / far level percentiles (25 and 75 by default, shown as "75% reach" and "25% reach").
+- Show quantile levels, unadjusted levels, labels and label size.
+- Colours for the open, manipulation and distribution, and the shading toggle and colours.
+- Extend lines beyond the current bar (24 bars by default).
+
+Table
+- Light (default) or Dark theme, show/hide, Simple or Detailed, position and text size.
+
+
+GOOD TO KNOW
+
+- Use it on an intraday chart (1-15 minutes) of a symbol with the session you choose. It was designed with index futures (NQ, ES and micros) in mind.
+- How far back the history goes depends on TradingView's intraday data for your symbol and plan. The table header shows how many matched sessions the numbers come from. Continuous full-size contracts (for example NQ1!) may have longer intraday history than micros.
+- Each session's levels use only earlier sessions, so the levels on past sessions are what the script would have shown at the time.
+- If a value shows "—", there are not yet enough sessions, or one of the volatility symbols is not available on your data plan.
+- Statistics describe how similar sessions behaved in the past. They are not predictions of direction and not trade recommendations. Past behaviour does not guarantee future results.
+
+This script is for education and research. It is not financial advice.
