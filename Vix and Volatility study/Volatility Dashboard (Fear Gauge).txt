@@ -319,9 +319,53 @@ f_trk(int i, bool sig, float r1, float r2, array<int> cnt, array<int> lastB, arr
         array.set(n2, i, array.get(n2, i) + 1)
         array.set(s2, i, array.get(s2, i) + r2)
 
+// add one observation to the normal equations of a linear regression (features include the constant)
+f_accum(matrix<float> XX, array<float> Xy, array<float> xs, float y) =>
+    for i = 0 to 5
+        xi = array.get(xs, i)
+        array.set(Xy, i, array.get(Xy, i) + xi * y)
+        for j = 0 to 5
+            matrix.set(XX, i, j, matrix.get(XX, i, j) + xi * array.get(xs, j))
+    true
+
+// solve the regression and predict for features `xs`; also the in-sample R²
+f_solve(matrix<float> XX, array<float> Xy, array<float> xs, float yy, float sy, int n) =>
+    float pred = na
+    float r2 = na
+    if n >= 250
+        A = matrix.copy(XX)
+        for i = 1 to 5
+            matrix.set(A, i, i, matrix.get(A, i, i) * 1.000001)
+        Ainv = matrix.pinv(A)
+        b = array.new<float>(6, 0.0)
+        for i = 0 to 5
+            s = 0.0
+            for j = 0 to 5
+                s += matrix.get(Ainv, i, j) * array.get(Xy, j)
+            array.set(b, i, s)
+        p = 0.0
+        bXy = 0.0
+        bXXb = 0.0
+        for i = 0 to 5
+            p += array.get(b, i) * array.get(xs, i)
+            bXy += array.get(b, i) * array.get(Xy, i)
+            for j = 0 to 5
+                bXXb += array.get(b, i) * matrix.get(XX, i, j) * array.get(b, j)
+        sst = yy - sy * sy / n
+        pred := p
+        r2 := sst > 0 ? 1 - (yy - 2 * bXy + bXXb) / sst : na
+    [pred, r2]
+
 // output: for signal i -> [i*6] count, [i*6+1] days since last, [i*6+2] avg h1 %, [i*6+3] avg h2 %,
 // [i*6+4] return since the last signal %, [i*6+5] average path at the same day count %;
 // [N*6] all-days avg h1 %, [N*6+1] all-days avg h2 %, [N*6+2] first sample time (N = N_SIG)
+// VIX/VIX3M stretch buckets: <0.80, 0.80-0.85, 0.85-0.90, 0.90-0.95, 0.95-1.00, 1.00-1.10, >=1.10
+f_stBucket(float r) =>
+    na(r) ? -1 : r < 0.80 ? 0 : r < 0.85 ? 1 : r < 0.90 ? 2 : r < 0.95 ? 3 : r < 1.00 ? 4 : r < 1.10 ? 5 : 6
+
+ST0 = N_SIG * 6 + 3 + 30
+OUT_SH = ST0 + 52
+
 f_sigHistory() =>
     var array<int>   cnt   = array.new<int>(N_SIG, 0)
     var array<int>   lastB = array.new<int>(N_SIG, -1)
@@ -426,7 +470,83 @@ f_sigHistory() =>
         array.set(lcS2, lcOld, array.get(lcS2, lcOld) + r2)
         array.set(lcU2, lcOld, array.get(lcU2, lcOld) + (r2 > 0 ? 1 : 0))
 
-    out = array.new<float>(N_SIG * 6 + 3 + 30, na)
+    // ---- VIX stretch: VIX/VIX3M buckets, with what followed (VIX and this symbol over 20 days, ranges over 5 days) ----
+    var array<int>   stN  = array.new<int>(7, 0)
+    var array<float> stV  = array.new<float>(7, 0.0)
+    var array<int>   stDn = array.new<int>(7, 0)
+    var array<float> stR  = array.new<float>(7, 0.0)
+    var array<int>   stUp = array.new<int>(7, 0)
+    var array<int>   stRn = array.new<int>(7, 0)
+    var array<float> stRs = array.new<float>(7, 0.0)
+    stB = f_stBucket(xt)
+    dRange = close[1] > 0 ? (high - low) / close[1] : na
+    rng5 = ta.sma(dRange, 5)
+    b20 = stB[20]
+    if not na(b20) and b20 >= 0 and not na(dv[20]) and dv[20] > 0 and not na(close[20]) and not na(dv)
+        vchg = dv / dv[20] - 1
+        ret20 = close / close[20] - 1
+        array.set(stN, b20, array.get(stN, b20) + 1)
+        array.set(stV, b20, array.get(stV, b20) + vchg)
+        array.set(stDn, b20, array.get(stDn, b20) + (vchg < 0 ? 1 : 0))
+        array.set(stR, b20, array.get(stR, b20) + ret20)
+        array.set(stUp, b20, array.get(stUp, b20) + (ret20 > 0 ? 1 : 0))
+    b5 = stB[5]
+    if not na(b5) and b5 >= 0 and not na(rng5)
+        array.set(stRn, b5, array.get(stRn, b5) + 1)
+        array.set(stRs, b5, array.get(stRs, b5) + rng5)
+    gap = math.log(xt)
+    gapPct = ta.percentrank(gap, 252)
+    gapVel3 = gap - gap[3]
+    x3l = math.log(dv3)
+    eqShift = x3l - ta.median(x3l, 252)
+    eqPct = ta.percentrank(eqShift, 756)
+
+    // ---- range forecast: rolling-free linear regression on all earlier days (refits every day) ----
+    // features: log VIX, log VIX/VIX3M, log VXN/VIX, log VIX9D/VIX, VIX percentile (1y); targets: next session's range
+    // and the average range of the next 5 sessions (fraction of the close)
+    var matrix<float> XX1 = matrix.new<float>(6, 6, 0.0)
+    var array<float>  Xy1 = array.new<float>(6, 0.0)
+    var float yy1 = 0.0
+    var float sy1 = 0.0
+    var int   nr1 = 0
+    var matrix<float> XX5 = matrix.new<float>(6, 6, 0.0)
+    var array<float>  Xy5 = array.new<float>(6, 0.0)
+    var float yy5 = 0.0
+    var float sy5 = 0.0
+    var int   nr5 = 0
+    fe1 = math.log(dv)
+    fe2 = gap
+    fe3 = math.log(xn)
+    fe4 = math.log(x9)
+    fe5 = ta.percentrank(dv, 252) / 100
+    feOk = not na(fe1) and not na(fe2) and not na(fe3) and not na(fe4) and not na(fe5)
+    if feOk[1] and not na(dRange)
+        f_accum(XX1, Xy1, array.from(1.0, fe1[1], fe2[1], fe3[1], fe4[1], fe5[1]), dRange)
+        yy1 += dRange * dRange
+        sy1 += dRange
+        nr1 += 1
+    if feOk[5] and not na(rng5)
+        f_accum(XX5, Xy5, array.from(1.0, fe1[5], fe2[5], fe3[5], fe4[5], fe5[5]), rng5)
+        yy5 += rng5 * rng5
+        sy5 += rng5
+        nr5 += 1
+    float pNext = na
+    float pToday = na
+    float pFive = na
+    float r2a = na
+    float r2b = na
+    if time >= timenow - 7 * 86400000 and feOk
+        [p1, q1r] = f_solve(XX1, Xy1, array.from(1.0, fe1, fe2, fe3, fe4, fe5), yy1, sy1, nr1)
+        pNext := p1
+        r2a := q1r
+        if feOk[1]
+            [p0, q0r] = f_solve(XX1, Xy1, array.from(1.0, fe1[1], fe2[1], fe3[1], fe4[1], fe5[1]), yy1, sy1, nr1)
+            pToday := p0
+        [p5, q5r] = f_solve(XX5, Xy5, array.from(1.0, fe1, fe2, fe3, fe4, fe5), yy5, sy5, nr5)
+        pFive := p5
+        r2b := q5r
+
+    out = array.new<float>(OUT_SH, na)
     for i = 0 to N_SIG - 1
         k1 = array.get(n1, i)
         k2 = array.get(n2, i)
@@ -453,6 +573,27 @@ f_sigHistory() =>
         array.set(out, base + 2, m2)
         array.set(out, base + 3, m2 > 0 ? 100 * array.get(lcS2, k) / m2 : na)
         array.set(out, base + 4, m2 > 0 ? 100.0 * array.get(lcU2, k) / m2 : na)
+    // VIX stretch buckets, from ST0, stride 6: n (20d), avg VIX change %, % VIX fell, avg 20d return %, % up, avg 5d range %
+    for k = 0 to 6
+        base = ST0 + k * 6
+        nn = array.get(stN, k)
+        rn = array.get(stRn, k)
+        array.set(out, base, nn)
+        array.set(out, base + 1, nn > 0 ? 100 * array.get(stV, k) / nn : na)
+        array.set(out, base + 2, nn > 0 ? 100.0 * array.get(stDn, k) / nn : na)
+        array.set(out, base + 3, nn > 0 ? 100 * array.get(stR, k) / nn : na)
+        array.set(out, base + 4, nn > 0 ? 100.0 * array.get(stUp, k) / nn : na)
+        array.set(out, base + 5, rn > 0 ? 100 * array.get(stRs, k) / rn : na)
+    array.set(out, ST0 + 42, gapPct)
+    array.set(out, ST0 + 43, gapVel3)
+    array.set(out, ST0 + 44, eqPct)
+    array.set(out, ST0 + 45, na(pNext) ? na : 100 * pNext)
+    array.set(out, ST0 + 46, r2a)
+    array.set(out, ST0 + 47, na(pFive) ? na : 100 * pFive)
+    array.set(out, ST0 + 48, r2b)
+    array.set(out, ST0 + 49, nr1 > 0 ? 100 * sy1 / nr1 : na)
+    array.set(out, ST0 + 50, nr1)
+    array.set(out, ST0 + 51, na(pToday) ? na : 100 * pToday)
     out
 
 sh = request.security(syminfo.tickerid, "D", f_sigHistory(), lookahead = barmerge.lookahead_on)
@@ -481,7 +622,7 @@ f_fmt(x, d) =>
 f_pct(x) =>
     na(x) ? "—" : str.tostring(x, "+0.0;-0.0") + "%"
 
-var table gauge = table.new(f_pos(tab_pos), 4, 16, bgcolor = c_bg, border_color = c_border, border_width = 1,
+var table gauge = table.new(f_pos(tab_pos), 4, 17, bgcolor = c_bg, border_color = c_border, border_width = 1,
      frame_color = c_border, frame_width = 1)
 var table lights = table.new(f_pos(lc_pos), 6, 9, bgcolor = c_bg, border_color = c_border, border_width = 1,
      frame_color = c_border, frame_width = 1)
@@ -554,13 +695,36 @@ if barstate.islast and show_table
     f_row(13, "IVR / IVP", f_fmt(ivr0, 0) + " / " + f_fmt(ivp0, 0) + "%", ivh ? "IV HIGH" : ivl ? "IV LOW" : "NORMAL",
          ivh ? c_stress : ivl ? c_info : c_norm,
          ivh ? "Vol high vs past year: ranges ~25% above VIX-implied" : ivl ? "Quiet: tighter ranges, fades work better" : "Vol near its yearly norm")
-    spk = z0 >= t_z
-    f_row(14, "VIX z (30d)", f_fmt(z0, 2), spk ? "SPIKE" : "NORMAL", spk ? c_stress : c_norm,
-         spk ? "Fresh VIX spike: wider ranges, no direction edge" : "No VIX spike")
+    // VIX stretch (VIX vs VIX3M), with what followed at this level on this symbol, from its own history
+    sb = f_stBucket(r_termL)
+    sbase = ST0 + math.max(sb, 0) * 6
+    gPct = f_s(ST0 + 42)
+    vel = f_s(ST0 + 43)
+    eqP = f_s(ST0 + 44)
+    recoil = sb >= 4 and not na(vel) and vel < 0
+    stName = sb == 0 ? "COMPLACENT" : sb <= 2 ? "CALM" : sb == 3 ? "NEUTRAL" : sb == 4 ? "STRETCHED" : sb == 5 ? "VERY STRETCHED" : sb == 6 ? "EXTREME" : "—"
+    stCol = sb == 0 ? c_info : sb <= 2 ? c_norm : sb == 3 ? c_bg : sb == 4 ? c_warn : sb >= 5 ? c_stress : c_bg
+    sn = f_s(sbase)
+    stMean = sb < 0 or na(sn) or sn == 0 ? "No history at this level yet" :
+         "Hist. here: VIX " + f_pct(f_s(sbase + 1)) + " over 20d (fell " + f_fmt(f_s(sbase + 2), 0) + "%), " + syminfo.ticker + " " +
+         f_pct(f_s(sbase + 3)) + " (up " + f_fmt(f_s(sbase + 4), 0) + "%), range " + f_fmt(f_s(sbase + 5), 2) + "%/day · n=" + f_fmt(sn, 0)
+    stMean := stMean + (sb >= 4 ? (not na(eqP) and eqP >= 75 ? " · VIX3M elevated too: regime shift, snap-back less reliable" : " · VIX3M normal: stretched spring") : "") +
+         (recoil ? " · gap now narrowing: recoil" : "")
+    f_row(14, "VIX STRETCH", f_fmt(r_termL, 2) + (na(gPct) ? "" : " · " + f_fmt(gPct, 0) + "th pct"), stName + (recoil ? " · RECOIL" : ""), stCol, stMean)
     liveStress = (r_termL >= t_term ? 1 : 0) + (r_nearL > t_near ? 1 : 0) + (r_skewL < t_skew ? 1 : 0) +
          (r_tailL >= t_tail ? 1 : 0) + (r_techL >= t_tech ? 1 : 0) + (ivp0 >= t_ivhigh ? 1 : 0)
     f_row(15, "STRESS FLAGS", str.tostring(liveStress) + "/6", liveStress >= 2 ? "STRESSED" : "CALM", liveStress >= 2 ? c_stress : c_norm,
          liveStress >= 2 ? "Cut size / widen stops; more two-sided IB days, later highs/lows" : "Normal ranges; the open often marks a day extreme")
+    // range forecast (linear model refitted daily on this symbol's history)
+    pT = f_s(ST0 + 51)
+    pN = f_s(ST0 + 45)
+    p5 = f_s(ST0 + 47)
+    avgR = f_s(ST0 + 49)
+    rel = na(pT) or na(avgR) or avgR == 0 ? na : pT / avgR
+    f_row(16, "RANGE FORECAST", na(pT) ? "—" : "≈ " + f_fmt(pT / 100 * close, 0) + " pts", na(rel) ? "—" : "×" + f_fmt(rel, 2) + " NORMAL",
+         na(rel) ? c_bg : rel >= 1.25 ? c_stress : rel <= 0.8 ? c_info : c_norm,
+         "Today's session ≈ " + f_fmt(pT, 2) + "% · next session ≈ " + (na(pN) ? "—" : f_fmt(pN / 100 * close, 0) + " pts") + " · next 5 avg ≈ " +
+         (na(p5) ? "—" : f_fmt(p5 / 100 * close, 0) + " pts/day") + " · fit R² " + f_fmt(f_s(ST0 + 46), 2) + ", n=" + f_fmt(f_s(ST0 + 50), 0))
 
 if barstate.islast and show_stats
     b1 = f_s(N_SIG * 6)
