@@ -1,0 +1,154 @@
+OHLC STATMAP - VOLATILITY REGIME (MULTI-TIMEFRAME)
+
+Maps how far price typically travels from the open of a 1-hour, 4-hour, daily, weekly or monthly candle, both against the candle's final direction and with it, using the history of your own chart symbol. Up to four timeframes can be shown at once. Unlike a plain statistical map, the levels are adjusted for today's volatility and built only from past candles that had a similar volatility backdrop.
+
+All statistics are calculated live with request.security(). Nothing is hard-coded, so the levels update with every new candle.
+
+
+THE IDEA IN ONE MINUTE
+
+Every candle opens, moves one way, moves the other way, and closes somewhere. Looking back at hundreds of candles, two distances keep showing up:
+
+Manipulation ("manip") - how far price moved AGAINST the candle's final direction, measured from the open.
+  On a candle that closed higher (bullish): open minus the low.
+  On a candle that closed lower (bearish): the high minus the open.
+  Think of it as the shake-out or false move before the real one.
+
+Distribution ("dist") - how far price moved IN the candle's final direction, measured from the open.
+  On a bullish candle: the high minus the open.
+  On a bearish candle: the open minus the low.
+  Think of it as the real move.
+
+Because you do not know in advance which way the candle will close, the levels are drawn both above and below the open.
+
+
+WHY ADJUST FOR VOLATILITY?
+
+A plain statistical map averages the last few dozen candles in points. That causes two problems:
+
+1. Points are not comparable over time. A 100-point 4-hour candle on NQ is large in a calm week and ordinary in a panicky week. Averaging them together gives levels that are too wide on quiet days and too tight on wild days.
+
+2. Calm and stressed markets behave differently. In stressed markets candles shake out further and travel further. Mixing both together blurs the picture.
+
+This version fixes both:
+
+- Each past candle's distances are measured in "implied moves": the distance divided by the volatility index at the candle's open (VXN on NQ / MNQ, VIX otherwise). The current candle's levels are then converted back to points using the current volatility index. When volatility is high, levels widen. When it is low, they tighten.
+
+- Only past candles from the SAME volatility regime are used. If fewer than 30 matching candles exist, the script falls back to all candles and says so.
+
+
+THE REGIME: VIX VERSUS VIX3M
+
+The regime is read from VIX/VIX3M at the candle's open (prior completed close):
+
+- VIX measures expected S&P 500 volatility over the next month.
+- VIX3M measures it over the next three months and moves slowly, like a baseline.
+- When short-term fear is well below longer-term fear the market is calm. When it rises to or above it, the market is stressed.
+
+  CALM: VIX/VIX3M below 0.90
+  NORMAL: 0.90 to 1.00
+  STRESSED: 1.00 or above (the curve is inverted)
+
+VIX/VIX3M was chosen because, in the research behind this script, it was the most reliable single measure of whether volatility was stretched. It gives the same regime on every timeframe, so all your timeframes are matched on the same backdrop.
+
+
+WHAT YOU SEE ON THE CHART
+
+For each selected timeframe, on its current candle:
+
+- Candle open (dotted grey) with its price.
+- Manipulation levels (purple) above and below the open:
+  - solid line = median (half of matched candles went this far against their direction),
+  - dashed lines = "75% reach" (closer) and "25% reach" (further).
+- Distribution levels (blue) above and below the open, with the same median and reach lines.
+- Shading between the mean and the median of each distance. Where the mean sits well beyond the median, a few large candles are stretching the average.
+- Optional dotted lines for the original, unadjusted levels (last 60 candles in points), for comparison.
+
+Every label shows the timeframe, the level name and its distance from the open in points, for example "4H dist ↑ median +405.00".
+
+How to read "X% reach":
+- "75% reach" = 3 out of 4 matched candles moved at least this far. A near, common level.
+- "median" = half of matched candles moved this far.
+- "25% reach" = only 1 in 4 moved this far. A stretched level.
+
+Lines start at the candle's open and follow price, extending a few bars beyond the current bar. When a new candle opens, the previous candle's levels are replaced.
+
+
+THE TABLE
+
+Choose Simple (default) or Detailed in the settings.
+
+SIMPLE - one column per timeframe
+Regime (VIX/VIX3M) - the regime and the VIX/VIX3M value at the candle's open, coloured green (calm), amber (normal) or red (stressed).
+Candles - how many matched candles the numbers come from. "(all)" means too few matched and all regimes were used.
+Bullish / Bearish - how many matched candles closed above / below their open.
+% Closes Above Manip / Below Manip - share of matched candles that closed beyond the median manipulation line above / below the open.
+% Closes Above Dist / Below Dist - share that closed beyond the median distribution line.
+Avg Candle Range - average high-to-low range of matched candles, in points at today's volatility.
+
+DETAILED - one block per timeframe
+Block header - timeframe, regime, VIX/VIX3M and sample size (n), coloured by regime.
+Level rows - each level with its distance from the open (± PTS) and its price above (UP) and below (DOWN). A level already touched by the current candle turns amber with a ✓.
+Summary line - closes beyond the median manipulation and distribution lines (above / below), share of bullish candles, and how much wider (above 1) or tighter (below 1) the adjusted median levels are than the unadjusted ones.
+
+
+HOW TO INTERPRET IT
+
+The open rarely holds. If most matched candles closed beyond the median manipulation line, expect the candle to end well away from its open, not near it.
+
+Manipulation levels = where shake-outs typically stop.
+- Price pulling back to the "75% reach" or median manipulation level against an earlier move is normal behaviour, not necessarily a reversal.
+- Beyond the "25% reach" manipulation level, the move against is unusually deep. Either the candle is turning, or it is an unusual period.
+
+Distribution levels = where the real move typically runs to.
+- The median distribution level is reached often but closed beyond much less often. It works better as a target or take-profit area than as a breakout level.
+- Beyond the "25% reach" distribution level the candle is stretched. Chasing further gets less attractive.
+
+Using more than one timeframe
+- Higher-timeframe levels (daily, weekly) frame the bigger picture. Lower-timeframe levels (1H, 4H) show where shorter swings typically stop inside it.
+- Where levels from two timeframes sit close together, they mark areas worth extra attention.
+
+Regime matters. In stressed regimes, expect deeper shake-outs and bigger moves. The adjusted levels already account for this, which is why they can sit well beyond the original StatMap's levels.
+
+
+A SIMPLE ROUTINE
+
+1. Pick the timeframes that match how you trade (for example 4H and 1D for intraday, 1D and 1W for swings).
+2. At each new candle, check the regime and the sample size in the table.
+3. Treat moves to the manipulation levels as normal noise early in the candle.
+4. Once direction is clear, use the median distribution line as a first target and the "25% reach" line as a stretched target.
+5. Use the ✓ marks (Detailed table) to see what the current candle has already reached.
+
+
+INPUTS AND SETTINGS
+
+Timeframes
+- Timeframe 1 to 4: None, 1H, 4H, 1D, 1W or 1M (4H and 1D by default).
+- Matched candles used: how many of the most recent matching candles to use (250 by default).
+- Unadjusted comparison: number of candles for the original-style levels (60 by default).
+- Min matched candles: below this, all regimes are used (30 by default).
+
+Volatility
+- Volatility index: Auto (VXN on NQ / MNQ, VIX otherwise) or Custom.
+- VIX and VIX3M symbols, and the calm / stressed VIX/VIX3M thresholds (0.90 and 1.00 by default).
+
+Levels
+- Near / far level percentiles (25 and 75 by default, shown as "75% reach" and "25% reach").
+- Show quantile levels, unadjusted levels, labels and label size.
+- Colours for the open, manipulation and distribution, and the shading toggle and colours.
+- Extend lines beyond the current bar (24 bars by default).
+
+Table
+- Light (default) or Dark theme, show/hide, Simple or Detailed, position and text size.
+
+
+GOOD TO KNOW
+
+- Use it on a chart timeframe lower than the timeframes you select (for example a 5- or 15-minute chart for 4H and 1D levels). It was designed with index futures (NQ, ES and micros) in mind.
+- Each timeframe's statistics are calculated in its own request over that timeframe's history, so they do not depend on how many bars your chart has loaded. How far back 1H and 4H history goes depends on TradingView's data for your symbol and plan.
+- Each candle's levels use only earlier candles, so the levels are what the script would have shown at the time.
+- Weekly and monthly candles read the volatility index at the previous week's or month's close.
+- If a value shows "—", there are not yet enough candles, or one of the volatility symbols is not available on your data plan.
+- Statistics describe how similar candles behaved in the past. They are not predictions of direction and not trade recommendations. Past behaviour does not guarantee future results.
+
+This script is for education and research. It is not financial advice.

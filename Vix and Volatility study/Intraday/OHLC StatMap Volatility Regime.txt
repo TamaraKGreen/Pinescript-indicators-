@@ -41,8 +41,8 @@ t_calm  = input.float(0.90, "Calm: VIX/VIX3M below", step = 0.01, group = g_VOL)
 t_str   = input.float(1.00, "Stressed: VIX/VIX3M at or above", step = 0.01, group = g_VOL)
 
 var g_LV = "========= Levels =========="
-q_lo  = input.float(25, "Near level: percentile (25 = reached by 75% of sessions)", minval = 0, maxval = 100, step = 5, group = g_LV)
-q_hi  = input.float(75, "Far level: percentile (75 = reached by 25% of sessions)", minval = 0, maxval = 100, step = 5, group = g_LV)
+q_lo  = input.float(25, "Near level: percentile (25 = reached by 75% of candles)", minval = 0, maxval = 100, step = 5, group = g_LV)
+q_hi  = input.float(75, "Far level: percentile (75 = reached by 25% of candles)", minval = 0, maxval = 100, step = 5, group = g_LV)
 show_q   = input.bool(true, "Show quantile levels", group = g_LV)
 show_raw = input.bool(false, "Show unadjusted (original) median levels, dotted", group = g_LV)
 show_lbl = input.bool(true, "Show labels", group = g_LV)

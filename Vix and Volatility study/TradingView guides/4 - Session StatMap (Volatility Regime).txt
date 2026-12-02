@@ -34,19 +34,30 @@ This version fixes both:
 
 - Each past session's distances are measured in "implied moves": the distance divided by the move the options market was expecting that day (from VXN on NQ / MNQ, VIX otherwise). Today's levels are then converted back to points using today's volatility index. When volatility is high, levels widen. When it is low, they tighten.
 
-- Only past sessions from the SAME volatility regime are used. The regime comes from six warning lights read at the prior daily close (see below). If fewer than 30 matching sessions exist, the script falls back to all sessions and says so.
+- Only past sessions from the SAME volatility regime are used. The regime is read at the prior daily close (see below). If fewer than 30 matching sessions exist, the script falls back to all sessions and says so.
 
 
-THE SIX WARNING LIGHTS (REGIME)
+THE REGIME
 
-1. VIX/VIX3M at or above 1: short-term fear is higher than three-month fear (curve inverted).
+By default the regime is read from VIX/VIX3M at the prior daily close:
+
+- VIX measures expected S&P 500 volatility over the next month.
+- VIX3M measures it over the next three months and moves slowly, like a baseline.
+- When short-term fear is well below longer-term fear the market is calm. When it rises to or above it, the market is stressed.
+
+  CALM: VIX/VIX3M below 0.90
+  NORMAL: 0.90 to 1.00
+  STRESSED: 1.00 or above (the curve is inverted)
+
+VIX/VIX3M was the most reliable single measure of whether volatility was stretched in the research behind this script, and it is the same regime the OHLC StatMap uses, so the two agree.
+
+Alternatively, choose "Warning lights" in the settings: six stress flags read at the prior close, with two or more lights = STRESSED, otherwise CALM.
+1. VIX/VIX3M at or above 1: short-term fear above three-month fear (curve inverted).
 2. VIX9D/VIX above 1: an event in the next few days is being priced.
 3. SkewDex/VIX below 3: traders are paying up for downside protection.
 4. TailDex/SkewDex at or above 0.29: crash protection is crowded.
 5. VXN/VIX at or above 1.37: Nasdaq-specific stress.
 6. VolDex IV percentile at or above 90: volatility is high compared with the past year.
-
-Two or more lights = STRESSED. Fewer = CALM. The number of lights needed can be changed.
 
 
 WHAT YOU SEE ON THE CHART
@@ -74,14 +85,14 @@ THE TABLE
 Choose Simple (default) or Detailed in the settings.
 
 SIMPLE
-Header - session, regime and number of lights, and how many matched sessions the numbers come from.
+Header - session, regime with its VIX/VIX3M value (or number of lights), and how many matched sessions the numbers come from.
 Bullish / Bearish - how many matched sessions closed above / below their open.
 % Session Closes Above Manip / Below Manip - share of matched sessions that closed beyond the median manipulation line above / below the open.
 % Session Closes Above Dist / Below Dist - share that closed beyond the median distribution line.
 Avg Session Range - average high-to-low range of matched sessions, in points at today's volatility.
 
 DETAILED
-Header - session, regime, lights and sample size (n), coloured by regime.
+Header - session, regime with its VIX/VIX3M value (or number of lights) and sample size (n), coloured green (calm), amber (normal) or red (stressed).
 Level rows - each level with its distance from the open (± PTS) and its price above (UP) and below (DOWN). A level that has already been touched this session turns amber with a ✓.
 Close beyond manip / dist - the same close statistics as the simple table.
 Bullish sessions - share of matched sessions that closed higher.
@@ -124,7 +135,7 @@ Session
 
 Volatility
 - Volatility index: Auto (VXN on NQ / MNQ, VIX otherwise) or Custom.
-- Stressed = at least this many lights (2 by default).
+- Regime: VIX/VIX3M (default) or Warning lights, with the calm / stressed VIX/VIX3M thresholds (0.90 and 1.00) and the number of lights that counts as stressed (2).
 - Symbols and thresholds for the six warning lights, and the IV percentile lookback.
 
 Levels
