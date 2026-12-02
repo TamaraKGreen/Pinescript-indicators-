@@ -36,7 +36,11 @@ keep_sess = input.int(5, "Keep drawings for the last N sessions", minval = 1, ma
 var g_VOL = "========= Volatility =========="
 vol_mode   = input.string("Auto (VXN for NQ, VIX otherwise)", "Volatility index", options = ["Auto (VXN for NQ, VIX otherwise)", "Custom"], group = g_VOL)
 vol_custom = input.symbol("CBOE:VXN", "Custom index", group = g_VOL)
-stress_min = input.int(2, "Stressed = at least this many flags", minval = 1, maxval = 6, group = g_VOL)
+reg_src    = input.string("VIX/VIX3M", "Regime", options = ["VIX/VIX3M", "Warning lights"], group = g_VOL,
+     tooltip = "VIX/VIX3M (default, same as the OHLC StatMap): calm / normal / stressed bands of VIX/VIX3M at the prior close. Warning lights: calm / stressed from the six stress flags.")
+t_calm     = input.float(0.90, "VIX/VIX3M: calm below", step = 0.01, group = g_VOL)
+t_str      = input.float(1.00, "VIX/VIX3M: stressed at or above", step = 0.01, group = g_VOL)
+stress_min = input.int(2, "Warning lights: stressed = at least this many flags", minval = 1, maxval = 6, group = g_VOL)
 s_vix   = input.symbol("CBOE:VIX",    "VIX",   group = g_VOL)
 s_vix3m = input.symbol("CBOE:VIX3M",  "VIX3M", group = g_VOL)
 s_vix9d = input.symbol("CBOE:VIX9D",  "VIX9D", group = g_VOL)
@@ -131,8 +135,11 @@ f_flags(int ref) =>
 isNQ = syminfo.root == "NQ" or syminfo.root == "MNQ"
 vol_symbol = vol_mode == "Custom" ? vol_custom : isNQ ? s_vxn : s_vix
 
-f_regime(int fl) =>
-    fl < 0 ? -1 : fl >= stress_min ? 1 : 0
+f_regime(int fl, float tr) =>
+    reg_src == "VIX/VIX3M" ? (na(tr) ? -1 : tr < t_calm ? 0 : tr >= t_str ? 2 : 1) : (fl < 0 ? -1 : fl >= stress_min ? 2 : 0)
+
+f_regName(float r) =>
+    na(r) or r < 0 ? "n/a" : r == 0 ? "CALM" : r == 2 ? "STRESSED" : "NORMAL"
 
 // ===================================================================================================================
 // History - DAILY context of the chart symbol (one futures day 18:00-17:00 per bar)
@@ -143,7 +150,7 @@ f_regime(int fl) =>
 //  11 % below -manip, 12 % above +dist, 13 % below -dist, 14 unadjusted median manip (pts), 15 unadjusted median dist (pts),
 //  16 % bullish, 17 1 if the regime match was widened, 18 sessions in history, 19 first session time,
 //  20 mean manipulation (u), 21 mean distribution (u)
-OUT_N = 22
+OUT_N = 23
 
 f_history() =>
     var array<float> mu = array.new<float>()
@@ -158,7 +165,9 @@ f_history() =>
     [tA, oA, hA, lA, cA] = request.security_lower_tf(syminfo.tickerid, hist_res, [time, open, high, low, close], ignore_invalid_symbol = true)
     vol = f_asof(vol_symbol, time)
     fl  = f_flags(time)
-    reg = f_regime(fl)
+    trR = f_asof(s_vix, time) / f_asof(s_vix3m, time)
+    reg = f_regime(fl, trR)
+    array.set(out, 22, trR)
     array.set(out, 0, vol)
     array.set(out, 1, reg)
     array.set(out, 2, fl)
@@ -404,8 +413,9 @@ if barstate.islast and show_table and tab_mode == "Simple"
     bull = f_h(16)
     nBull = na(n) or na(bull) ? na : math.round(n * bull / 100)
     avgRange = na(f_h(20)) or na(f_h(21)) ? na : (f_h(20) + f_h(21)) * f
-    regName = na(reg) or reg < 0 ? "n/a" : reg == 1 ? "STRESSED" : "CALM"
-    regTxt = (f_h(17) == 1 ? "ALL REGIMES" : regName) + (na(fl) or fl < 0 ? "" : " " + str.tostring(fl, "0") + "/6")
+    regName = f_regName(reg)
+    regTxt = (f_h(17) == 1 ? "ALL REGIMES" : regName) + (reg_src == "VIX/VIX3M" ? (na(f_h(22)) ? "" : " " + str.tostring(f_h(22), "0.00")) :
+         (na(fl) or fl < 0 ? "" : " " + str.tostring(fl, "0") + "/6"))
     f_cell(0, 0, sessName + " · " + regTxt, c_txt, c_head)
     f_cell(1, 0, "Sessions: " + (na(n) ? "—" : str.tostring(n, "0")), c_txt, c_head)
     f_cell(0, 1, "Bullish", c_txt, c_bg)
@@ -433,11 +443,12 @@ if barstate.islast and show_table and tab_mode == "Detailed"
     O = na(s_open) ? close : s_open
     f = na(vol) ? na : O * vol / 100
     n = f_h(3)
-    regName = na(reg) or reg < 0 ? "n/a" : reg == 1 ? "STRESSED" : "CALM"
-    regTxt = (f_h(17) == 1 ? "ALL REGIMES" : regName) + (na(fl) or fl < 0 ? "" : " " + str.tostring(fl, "0") + "/6")
+    regName = f_regName(reg)
+    regTxt = (f_h(17) == 1 ? "ALL REGIMES" : regName) + (reg_src == "VIX/VIX3M" ? (na(f_h(22)) ? "" : " " + str.tostring(f_h(22), "0.00")) :
+         (na(fl) or fl < 0 ? "" : " " + str.tostring(fl, "0") + "/6"))
     table.merge_cells(tbl, 0, 0, 3, 0)
     f_cell(0, 0, sessName + " · " + regTxt + " · n=" + (na(n) ? "—" : str.tostring(n, "0")), color.white,
-         na(reg) or reg < 0 ? c_dim : reg == 1 ? c_stress : c_norm)
+         na(reg) or reg < 0 ? c_dim : reg == 2 ? c_stress : reg == 1 ? #f7a21b : c_norm)
     hdr = array.from("LEVEL", "± PTS", "UP", "DOWN")
     for c = 0 to 3
         f_cell(c, 1, array.get(hdr, c), c_dim, c_head, c == 0)
