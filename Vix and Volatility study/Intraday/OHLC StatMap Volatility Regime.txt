@@ -58,6 +58,8 @@ proj_off = input.int(24, "Extend lines beyond the current bar (bars)", minval = 
 var g_TAB = "========= Table =========="
 theme      = input.string("Light", "Theme", options = ["Light", "Dark"], group = g_TAB)
 show_table = input.bool(true, "Show table", group = g_TAB)
+tab_mode   = input.string("Simple", "Table", options = ["Simple", "Detailed"], group = g_TAB,
+     tooltip = "Simple: one column per timeframe in the original StatMap layout. Detailed: every level per timeframe with its distance, prices above / below the open and live touches.")
 tab_pos    = input.string("Bottom Right", "Position", options = ["Top Right", "Top Center", "Top Left", "Middle Right", "Middle Left",
      "Bottom Right", "Bottom Center", "Bottom Left"], group = g_TAB)
 tab_size   = input.string("Small", "Text size", options = ["Tiny", "Small", "Normal", "Large"], group = g_TAB)
@@ -295,6 +297,27 @@ if tf3 != "" and timeframe.change(tf3)
     f_drawTF(h3, tf3_in, L3, B3, X3)
 if tf4 != "" and timeframe.change(tf4)
     f_drawTF(h4, tf4_in, L4, B4, X4)
+// current candle high / low per timeframe (for touches in the detailed table)
+var float hi1 = na
+var float lo1 = na
+var float hi2 = na
+var float lo2 = na
+var float hi3 = na
+var float lo3 = na
+var float hi4 = na
+var float lo4 = na
+c1 = tf1 != "" and timeframe.change(tf1)
+c2 = tf2 != "" and timeframe.change(tf2)
+c3 = tf3 != "" and timeframe.change(tf3)
+c4 = tf4 != "" and timeframe.change(tf4)
+hi1 := c1 or na(hi1) ? high : math.max(hi1, high)
+lo1 := c1 or na(lo1) ? low : math.min(lo1, low)
+hi2 := c2 or na(hi2) ? high : math.max(hi2, high)
+lo2 := c2 or na(lo2) ? low : math.min(lo2, low)
+hi3 := c3 or na(hi3) ? high : math.max(hi3, high)
+lo3 := c3 or na(lo3) ? low : math.min(lo3, low)
+hi4 := c4 or na(hi4) ? high : math.max(hi4, high)
+lo4 := c4 or na(lo4) ? low : math.min(lo4, low)
 f_extend(L1, B1, X1)
 f_extend(L2, B2, X2)
 f_extend(L3, B3, X3)
@@ -328,8 +351,8 @@ f_tpos(p) =>
 f_tsize(s) =>
     s == "Tiny" ? size.tiny : s == "Normal" ? size.normal : s == "Large" ? size.large : size.small
 
-var table tbl = table.new(f_tpos(tab_pos), 8, 7, bgcolor = c_bg, border_color = c_border, border_width = 1,
-     frame_color = c_border, frame_width = 1)
+var table tbl = table.new(f_tpos(tab_pos), tab_mode == "Detailed" ? 4 : 5, tab_mode == "Detailed" ? 34 : 11, bgcolor = c_bg,
+     border_color = c_border, border_width = 1, frame_color = c_border, frame_width = 1)
 
 f_cell(int c, int r, string txt, color tc, color bg, bool left = false) =>
     table.cell(tbl, c, r, txt, text_color = tc, bgcolor = bg, text_size = f_tsize(tab_size), text_font_family = MONO,
@@ -341,43 +364,101 @@ f_p(float x) =>
 f_pts(float x) =>
     na(x) ? "—" : str.tostring(x, format.mintick)
 
-f_row(int r, string name, array<float> h) =>
+f_regName(array<float> h) =>
     b = f_g(h, 2)
+    na(b) or b < 0 ? "n/a" : b == 0 ? "CALM" : b == 2 ? "STRESSED" : "NORMAL"
+
+f_regCol(array<float> h) =>
+    b = f_g(h, 2)
+    na(b) or b < 0 ? c_dim : b == 0 ? c_norm : b == 2 ? c_stress : c_warn
+
+// ---------- Simple: original StatMap layout, one column per timeframe ----------
+f_simpleCol(int c, string name, array<float> h) =>
     O = f_g(h, 0)
     vol = f_g(h, 1)
     f = na(O) or na(vol) ? na : O * vol / 100
-    bName = na(b) or b < 0 ? "n/a" : b == 0 ? "CALM" : b == 2 ? "STRESSED" : "NORMAL"
-    bCol = na(b) or b < 0 ? c_bg : b == 0 ? c_norm : b == 2 ? c_stress : c_warn
-    f_cell(0, r, name, c_txt, c_bg, true)
-    f_cell(1, r, bName + (na(f_g(h, 17)) ? "" : " " + str.tostring(f_g(h, 17), "0.00")), bCol == c_bg ? c_txt : color.white, bCol)
-    f_cell(2, r, na(f_g(h, 3)) ? "—" : str.tostring(f_g(h, 3), "0") + (f_g(h, 18) == 1 ? " (all)" : ""), c_dim, c_bg)
-    f_cell(3, r, f_pts(f_g(h, 4) * f) + "  (raw " + f_pts(f_g(h, 14)) + ")", c_txt, c_bg)
-    f_cell(4, r, f_pts(f_g(h, 5) * f) + "  (raw " + f_pts(f_g(h, 15)) + ")", c_txt, c_bg)
-    f_cell(5, r, f_p(f_g(h, 10)) + " / " + f_p(f_g(h, 11)), c_txt, c_bg)
-    f_cell(6, r, f_p(f_g(h, 12)) + " / " + f_p(f_g(h, 13)), c_txt, c_bg)
-    f_cell(7, r, f_p(f_g(h, 16)), c_txt, c_bg)
+    n = f_g(h, 3)
+    bull = f_g(h, 16)
+    nb = na(n) or na(bull) ? na : math.round(n * bull / 100)
+    avgR = na(f_g(h, 19)) or na(f_g(h, 20)) ? na : (f_g(h, 19) + f_g(h, 20)) * f
+    f_cell(c, 0, name, c_txt, c_head)
+    f_cell(c, 1, f_regName(h) + (na(f_g(h, 17)) ? "" : " " + str.tostring(f_g(h, 17), "0.00")), color.white, f_regCol(h))
+    f_cell(c, 2, na(n) ? "—" : str.tostring(n, "0") + (f_g(h, 18) == 1 ? " (all)" : ""), c_txt, c_bg)
+    f_cell(c, 3, na(nb) ? "—" : str.tostring(nb, "0"), c_txt, c_bg)
+    f_cell(c, 4, na(nb) ? "—" : str.tostring(n - nb, "0"), c_txt, c_bg)
+    f_cell(c, 5, f_p(f_g(h, 10)), c_txt, c_bg)
+    f_cell(c, 6, f_p(f_g(h, 11)), c_txt, c_bg)
+    f_cell(c, 7, f_p(f_g(h, 12)), c_txt, c_bg)
+    f_cell(c, 8, f_p(f_g(h, 13)), c_txt, c_bg)
+    f_cell(c, 9, f_pts(avgR), c_txt, c_bg)
     true
 
-if barstate.islast and show_table
-    table.merge_cells(tbl, 0, 0, 7, 0)
-    f_cell(0, 0, "STATMAP · VOLATILITY REGIME · " + syminfo.ticker + " · scaled by " + str.replace_all(str.replace_all(vol_symbol, "CBOE:", ""), "NASDAQ:", ""),
-         c_txt, c_head, true)
-    hdr = array.from("TF", "REGIME (VIX/VIX3M)", "n", "MANIP (adj vs raw)", "DIST (adj vs raw)", "CLOSE >+M / <-M", "CLOSE >+D / <-D", "BULL")
-    for c = 0 to 7
-        f_cell(c, 1, array.get(hdr, c), c_dim, c_head, c == 0)
-    r = 2
+if barstate.islast and show_table and tab_mode == "Simple"
+    labelsS = array.from("STATMAP · " + syminfo.ticker, "Regime (VIX/VIX3M)", "Candles", "Bullish", "Bearish", "% Closes Above Manip",
+         "% Closes Below Manip", "% Closes Above Dist", "% Closes Below Dist", "Avg Candle Range")
+    for r = 0 to 9
+        f_cell(0, r, array.get(labelsS, r), c_txt, r == 0 ? c_head : c_bg, true)
+    c = 1
     if tf1 != ""
-        f_row(r, tf1_in, h1)
-        r += 1
+        f_simpleCol(c, tf1_in, h1)
+        c += 1
     if tf2 != ""
-        f_row(r, tf2_in, h2)
-        r += 1
+        f_simpleCol(c, tf2_in, h2)
+        c += 1
     if tf3 != ""
-        f_row(r, tf3_in, h3)
-        r += 1
+        f_simpleCol(c, tf3_in, h3)
+        c += 1
     if tf4 != ""
-        f_row(r, tf4_in, h4)
-        r += 1
-    table.merge_cells(tbl, 0, r, 7, r)
-    f_cell(0, r, "Adjusted = median from matched candles in implied-move units × today's vol index. Raw = original StatMap median of the last " +
-         str.tostring(raw_n) + " candles. Close columns: share of matched candles closing beyond ± the median level.", c_dim, c_head, true)
+        f_simpleCol(c, tf4_in, h4)
+        c += 1
+    table.merge_cells(tbl, 0, 10, math.max(c - 1, 1), 10)
+    f_cell(0, 10, "Matched candles in the same regime, scaled to today's " + str.replace_all(str.replace_all(vol_symbol, "CBOE:", ""), "NASDAQ:", ""),
+         c_dim, c_head, true)
+
+// ---------- Detailed: levels per timeframe ----------
+f_detBlock(int r0, string name, array<float> h, float hi, float lo) =>
+    O = f_g(h, 0)
+    vol = f_g(h, 1)
+    f = na(O) or na(vol) ? na : O * vol / 100
+    n = f_g(h, 3)
+    table.merge_cells(tbl, 0, r0, 3, r0)
+    f_cell(0, r0, name + " · " + f_regName(h) + (na(f_g(h, 17)) ? "" : " " + str.tostring(f_g(h, 17), "0.00")) + " · n=" +
+         (na(n) ? "—" : str.tostring(n, "0") + (f_g(h, 18) == 1 ? " (all regimes)" : "")), color.white, f_regCol(h), true)
+    nearR = str.tostring(100 - q_lo, "0") + "%"
+    farR  = str.tostring(100 - q_hi, "0") + "%"
+    names = array.from("Manip " + nearR, "Manip median", "Manip " + farR, "Dist " + nearR, "Dist median", "Dist " + farR)
+    idx   = array.from(6, 4, 7, 8, 5, 9)
+    c_hit = color.new(#f7a21b, light ? 75 : 45)
+    for i = 0 to 5
+        d = f_g(h, array.get(idx, i)) * f
+        upHit = not na(d) and not na(hi) and hi >= O + d
+        dnHit = not na(d) and not na(lo) and lo <= O - d
+        f_cell(0, r0 + 1 + i, array.get(names, i), c_txt, c_bg, true)
+        f_cell(1, r0 + 1 + i, f_pts(d), c_txt, c_bg)
+        f_cell(2, r0 + 1 + i, f_pts(O + d) + (upHit ? " ✓" : ""), upHit ? c_txt : c_dim, upHit ? c_hit : c_bg)
+        f_cell(3, r0 + 1 + i, f_pts(O - d) + (dnHit ? " ✓" : ""), dnHit ? c_txt : c_dim, dnHit ? c_hit : c_bg)
+    rM = f_g(h, 14)
+    rD = f_g(h, 15)
+    aM = f_g(h, 4) * f
+    aD = f_g(h, 5) * f
+    table.merge_cells(tbl, 0, r0 + 7, 3, r0 + 7)
+    f_cell(0, r0 + 7, "Close beyond manip " + f_p(f_g(h, 10)) + "/" + f_p(f_g(h, 11)) + " · dist " + f_p(f_g(h, 12)) + "/" + f_p(f_g(h, 13)) +
+         " · bull " + f_p(f_g(h, 16)) + " · vs original ×" + (na(rM) or rM == 0 or na(aM) ? "—" : str.tostring(aM / rM, "0.00")) + "/×" +
+         (na(rD) or rD == 0 or na(aD) ? "—" : str.tostring(aD / rD, "0.00")), c_dim, c_bg, true)
+    r0 + 8
+
+if barstate.islast and show_table and tab_mode == "Detailed"
+    hdr = array.from("LEVEL", "± PTS", "UP", "DOWN")
+    for c = 0 to 3
+        f_cell(c, 0, array.get(hdr, c), c_dim, c_head, c == 0)
+    r = 1
+    if tf1 != ""
+        r := f_detBlock(r, tf1_in, h1, hi1, lo1)
+    if tf2 != ""
+        r := f_detBlock(r, tf2_in, h2, hi2, lo2)
+    if tf3 != ""
+        r := f_detBlock(r, tf3_in, h3, hi3, lo3)
+    if tf4 != ""
+        r := f_detBlock(r, tf4_in, h4, hi4, lo4)
+    table.merge_cells(tbl, 0, r, 3, r)
+    f_cell(0, r, "75% = reached by 75% of candles · ✓ touched this candle · close beyond ↑/↓", c_dim, c_head, true)
