@@ -32,7 +32,11 @@ var g_VOL = "========= Volatility =========="
 vol_mode   = input.string("Auto (VXN for NQ, VIX otherwise)", "Implied-move index",
      options = ["Auto (VXN for NQ, VIX otherwise)", "Custom"], group = g_VOL)
 vol_custom = input.symbol("CBOE:VXN", "Custom index", group = g_VOL)
-stress_min = input.int(2, "Stressed = at least this many flags", minval = 1, maxval = 6, group = g_VOL)
+reg_src    = input.string("VIX/VIX3M", "Regime", options = ["VIX/VIX3M", "Warning lights"], group = g_VOL,
+     tooltip = "VIX/VIX3M (default, same as the StatMaps): calm / normal / stressed bands of VIX/VIX3M at the prior close. Warning lights: calm / stressed from the six stress flags.")
+t_calm     = input.float(0.90, "VIX/VIX3M: calm below", step = 0.01, group = g_VOL)
+t_str      = input.float(1.00, "VIX/VIX3M: stressed at or above", step = 0.01, group = g_VOL)
+stress_min = input.int(2, "Warning lights: stressed = at least this many flags", minval = 1, maxval = 6, group = g_VOL)
 s_vix   = input.symbol("CBOE:VIX",    "VIX",   group = g_VOL)
 s_vix3m = input.symbol("CBOE:VIX3M",  "VIX3M", group = g_VOL)
 s_vix9d = input.symbol("CBOE:VIX9D",  "VIX9D", group = g_VOL)
@@ -115,8 +119,12 @@ ibStartMin  = rthStartMin
 ibEndMin    = rthStartMin + int(str.tonumber(or_len))
 rthMinutes  = rthEndMin - rthStartMin
 
-f_regime(int fl) =>
-    fl < 0 ? -1 : fl >= stress_min ? 1 : 0
+// regime: 0 calm, 1 normal, 2 stressed, -1 n/a
+f_regime(int fl, float tr) =>
+    reg_src == "VIX/VIX3M" ? (na(tr) ? -1 : tr < t_calm ? 0 : tr >= t_str ? 2 : 1) : (fl < 0 ? -1 : fl >= stress_min ? 2 : 0)
+
+f_regName(int r) =>
+    r < 0 ? "n/a" : r == 0 ? "CALM" : r == 2 ? "STRESSED" : "NORMAL"
 
 f_pc(int a, int b) =>
     b > 0 ? 100.0 * a / b : na
@@ -132,14 +140,14 @@ f_pc(int a, int b) =>
 //  22 today's size bucket
 f_history() =>
     var array<float> h_sig   = array.new<float>()
-    var array<int>   h_flags = array.new<int>()
+    var array<int>   h_reg = array.new<int>()
     var array<int>   h_first = array.new<int>()
     var array<float> h_extF  = array.new<float>()
     var array<float> h_extS  = array.new<float>()
     var array<int>   h_close = array.new<int>()
     var array<int>   h_ibDir = array.new<int>()
     var int firstT = na
-    out = array.new<float>(23, na)
+    out = array.new<float>(24, na)
     ks  = array.from(k1, k2, k3, k4)
 
     // ---- rebuild this session from intraday bars ----
@@ -178,7 +186,9 @@ f_history() =>
     fl  = f_flags(time)
     rng = ibH - ibL
     todaySize = not na(rng) and rng > 0 and not na(sig) and sig > 0 ? rng / rOpen / sig : na
-    reg = f_regime(fl)
+    trR = f_asof(s_vix, time) / f_asof(s_vix3m, time)
+    reg = f_regime(fl, trR)
+    array.set(out, 23, trR)
 
     // ---- size cut-offs from EARLIER sessions ----
     float c1 = fix_small
@@ -203,7 +213,7 @@ f_history() =>
         for i = 0 to nh - 1
             x = array.get(h_sig, i)
             okS = (x < c1 ? 0 : x > c2 ? 2 : 1) == bk
-            okR = f_regime(array.get(h_flags, i)) == reg
+            okR = array.get(h_reg, i) == reg
             array.set(nMatch, 0, array.get(nMatch, 0) + ((not useReg or okR) and (not match_size or okS) ? 1 : 0))
             array.set(nMatch, 1, array.get(nMatch, 1) + (okS ? 1 : 0))
             array.set(nMatch, 2, array.get(nMatch, 2) + (okR ? 1 : 0))
@@ -223,7 +233,7 @@ f_history() =>
         for i = 0 to nh - 1
             x = array.get(h_sig, i)
             okS = (x < c1 ? 0 : x > c2 ? 2 : 1) == bk
-            okR = f_regime(array.get(h_flags, i)) == reg
+            okR = array.get(h_reg, i) == reg
             take = lvl == 0 ? ((not useReg or okR) and (not match_size or okS)) : lvl == 1 ? okS : lvl == 2 ? okR : true
             if take
                 n += 1
@@ -270,7 +280,7 @@ f_history() =>
         extUp = na(postH) ? 0.0 : math.max(postH - ibH, 0) / rng
         extDn = na(postL) ? 0.0 : math.max(ibL - postL, 0) / rng
         array.push(h_sig, todaySize)
-        array.push(h_flags, fl)
+        array.push(h_reg, reg)
         array.push(h_first, first)
         array.push(h_extF, first == 1 ? extUp : first == -1 ? extDn : na)
         array.push(h_extS, first == 1 ? extDn : first == -1 ? extUp : na)
@@ -295,6 +305,7 @@ rthStart = inRTH and not inRTH[1]
 ibEnd    = inRTH and not inIB and inIB[1]
 
 curFlags = f_flags(time_close)
+curTr    = f_asof(s_vix, time_close) / f_asof(s_vix3m, time_close)
 sigNow   = f_asof(vol_symbol, time_close) / 100 / math.sqrt(252)
 
 var float s_open  = na
@@ -303,6 +314,7 @@ var float s_ibL   = na
 var float s_ibC   = na
 var float s_sig   = na
 var int   s_flags = -1
+var float s_tr = na
 var bool  s_ibDone = false
 var int   s_first = 0
 var int   s_t0 = na
@@ -314,6 +326,7 @@ if rthStart
     s_ibC := close
     s_sig := sigNow
     s_flags := curFlags
+    s_tr := curTr
     s_ibDone := false
     s_first := 0
     s_t0 := time
@@ -322,7 +335,7 @@ else if inIB and inRTH
     s_ibL := math.min(s_ibL, low)
     s_ibC := close
 
-var array<float> st = array.new<float>(23, na)
+var array<float> st = array.new<float>(24, na)
 var array<line>  lnUp = array.new<line>()
 var array<line>  lnDn = array.new<line>()
 var array<label> lbUp = array.new<label>()
@@ -480,8 +493,9 @@ if barstate.islast and show_table
     table.merge_cells(tbl, 0, 0, 1, 0)
     table.cell(tbl, 0, 0, or_len + "-MIN OPENING RANGE × VOLATILITY · " + syminfo.ticker, text_color = c_txt, bgcolor = c_head, text_size = f_tsize(tab_size),
          text_font_family = MONO, text_halign = text.align_left)
-    regTxt = s_flags < 0 ? "n/a" : str.tostring(s_flags) + "/6 · " + (s_flags >= stress_min ? "STRESSED" : "CALM")
-    f_cell(1, "Flags at prior close", regTxt, s_flags >= stress_min ? c_stress : s_flags >= 0 ? c_norm : bg)
+    sReg = f_regime(s_flags, s_tr)
+    regTxt = f_regName(sReg) + " · VIX/VIX3M " + (na(s_tr) ? "—" : str.tostring(s_tr, "0.00")) + " · lights " + (s_flags < 0 ? "—" : str.tostring(s_flags) + "/6")
+    f_cell(1, "Regime at prior close (" + reg_src + ")", regTxt, sReg == 2 ? c_stress : sReg == 1 ? c_warn : sReg == 0 ? c_norm : bg)
     f_cell(2, "Implied 1-day move", na(s_sig) ? "—" : str.tostring(s_sig * 100, "0.00") + "%  (" +
          str.replace_all(str.replace_all(vol_symbol, "CBOE:", ""), "NASDAQ:", "") + ")", bg)
     if s_ibDone and not na(array.get(st, 18))

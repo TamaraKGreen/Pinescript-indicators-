@@ -621,10 +621,10 @@ if barstate.islast and show_table
          f_pct(f_s(sbase + 3)) + " (up " + f_fmt(f_s(sbase + 4), 0) + "%), range " + f_fmt(f_s(sbase + 5), 2) + "%/day · n=" + f_fmt(sn, 0)
     stMean := stMean + (sb >= 4 ? (not na(eqP) and eqP >= 75 ? " · VIX3M elevated too: regime shift, snap-back less reliable" : " · VIX3M normal: stretched spring") : "") +
          (recoil ? " · gap now narrowing: recoil" : "")
-    f_row(14, "VIX STRETCH", f_fmt(r_termL, 2) + (na(gPct) ? "" : " · " + f_fmt(gPct, 0) + "th pct"), stName + (recoil ? " · RECOIL" : ""), stCol, stMean)
+    f_row(14, "VIX STRETCH", f_fmt(r_termL, 2) + " now · " + f_fmt(r_term, 2) + " close" + (na(gPct) ? "" : " · " + f_fmt(gPct, 0) + "th pct"), stName + (recoil ? " · RECOIL" : ""), stCol, stMean)
     liveStress = (r_termL >= t_term ? 1 : 0) + (r_nearL > t_near ? 1 : 0) + (r_skewL < t_skew ? 1 : 0) +
          (r_tailL >= t_tail ? 1 : 0) + (r_techL >= t_tech ? 1 : 0) + (ivp0 >= t_ivhigh ? 1 : 0)
-    f_row(15, "STRESS FLAGS", str.tostring(liveStress) + "/6", liveStress >= 2 ? "STRESSED" : "CALM", liveStress >= 2 ? c_stress : c_norm,
+    f_row(15, "STRESS FLAGS", str.tostring(liveStress) + "/6 now · " + (na(stress) ? "—" : str.tostring(stress)) + "/6 close", liveStress >= 2 ? "STRESSED" : "CALM", liveStress >= 2 ? c_stress : c_norm,
          liveStress >= 2 ? "Cut size / widen stops; more two-sided IB days, later highs/lows" : "Normal ranges; the open often marks a day extreme")
 
 if barstate.islast and show_stats

@@ -272,7 +272,10 @@ f_h(int idx) =>
 // ===================================================================================================================
 barMin = hour(time, tz) * 60 + minute(time, tz)
 inS    = f_inSess(barMin)
-sStartBar = inS and not inS[1]
+// a new session starts when the bar enters the window, or crosses the start time without leaving it (e.g. an
+// 18:00-17:00 session: CME has no bars 17:00-18:00, so the bar before 18:00 is 16:55 and still "in session")
+crossStart = barMin >= sStart and (barMin[1] < sStart or barMin[1] > barMin)
+sStartBar = inS and (not inS[1] or crossStart)
 
 // drawings of the current session (bar_index based: from the session start to the current bar, plus `proj_off` bars
 // on the live bar; past sessions freeze at their last bar)
