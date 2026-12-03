@@ -230,11 +230,17 @@ hist() =>
     float u2 = array.get(H, 2).usual
     float u3 = array.get(H, 3).usual
     int nl = array.size(lagR)
-    float r1 = nl >= 1 ? array.get(lagR, nl - 1) : na
-    float r2 = nl >= 2 ? array.get(lagR, nl - 2) : na
-    float r3 = nl >= 3 ? array.get(lagR, nl - 3) : na
-    float r4 = nl >= 4 ? array.get(lagR, nl - 4) : na
-    float tOld = nl >= 4 ? array.get(lagT, 0) : na
+    float r1 = na
+    float r2 = na
+    float r3 = na
+    float r4 = na
+    float tOld = na
+    if nl >= 4
+        r1 := array.get(lagR, nl - 1)
+        r2 := array.get(lagR, nl - 2)
+        r3 := array.get(lagR, nl - 3)
+        r4 := array.get(lagR, nl - 4)
+        tOld := array.get(lagT, 0)
     float a10 = array.get(H, 0).q1
     float a11 = array.get(H, 1).q1
     float a12 = array.get(H, 2).q1
@@ -263,6 +269,7 @@ int tfMin = int(timeframe.in_seconds() / 60)
 bool tfOk = timeframe.isintraday and tfMin >= 1 and tfMin <= 60
 int mod = hour(time, TZ) * 60 + minute(time, TZ)
 int s = sessOfMin(mod)
+int si = math.max(s, 0)                    // safe array index (Pine evaluates both sides of 'and' / '?:')
 int el = s == -1 ? -1 : (mod - array.get(S_START, math.max(s, 0)) + 1440) % 1440
 bool bigGap = not na(time[1]) and time - time[1] > 3 * 3600000
 
@@ -298,10 +305,10 @@ var float ckLo = na
 var float dayHi = na
 var float dayLo = na
 
-prevH(int t) => t == 0 ? pmH : array.get(dH, t - 1)
-prevL(int t) => t == 0 ? pmL : array.get(dL, t - 1)
-prevO(int t) => t == 0 ? pmO : array.get(dO, t - 1)
-prevC(int t) => t == 0 ? pmC : array.get(dC, t - 1)
+prevH(int t) => t == 0 ? pmH : array.get(dH, math.max(t - 1, 0))
+prevL(int t) => t == 0 ? pmL : array.get(dL, math.max(t - 1, 0))
+prevO(int t) => t == 0 ? pmO : array.get(dO, math.max(t - 1, 0))
+prevC(int t) => t == 0 ? pmC : array.get(dC, math.max(t - 1, 0))
 
 edgeOf(int i, int j) => int(math.floor(j * array.get(S_LEN, i) / 24.0)) - 1
 
@@ -334,8 +341,9 @@ finalize(int i) =>
     array.set(dDone, i, true)
 
 // 1) close the previous session
-if cur != -1 and not array.get(dDone, cur) and (s != cur or bigGap)
-    finalize(cur)
+if cur != -1
+    if not array.get(dDone, cur) and (s != cur or bigGap)
+        finalize(cur)
 
 // 2) a new session starts
 bool newSess = tfOk and s != -1 and (s != cur or bigGap)
@@ -354,7 +362,7 @@ if newSess
             float pos = (c0 - dayLo) / (dayHi - dayLo)
             ckK := s
             ckThird := pos < 1.0 / 3 ? 0 : pos > 2.0 / 3 ? 2 : 1
-            float ref = s == 1 ? array.get(dO, 0) : array.get(dC, s - 2)
+            float ref = s == 1 ? array.get(dO, 0) : array.get(dC, math.max(s - 2, 0))
             ckUp := na(ref) ? -1 : c0 > ref ? 1 : 0
             ckHi := dayHi
             ckLo := dayLo
@@ -366,7 +374,7 @@ if newSess
     array.set(dQ1, s, q1Of(s)), array.set(dQ2, s, q2Of(s))
     array.fill(pts, na)
     array.set(pts, 0, open)
-else if tfOk and s != -1 and s == cur and not array.get(dDone, s)
+else if tfOk and s != -1 and s == cur and not array.get(dDone, si)
     if high > array.get(dH, s)
         array.set(dH, s, high), array.set(dTH, s, el)
     if low < array.get(dL, s)
@@ -374,7 +382,7 @@ else if tfOk and s != -1 and s == cur and not array.get(dDone, s)
     array.set(dC, s, close)
 
 // 3) path points: close of the last bar that ends at or before each of the 24 edges (as the research does on 1-minute bars)
-if tfOk and s != -1 and s == cur and not array.get(dDone, s)
+if tfOk and s != -1 and s == cur and not array.get(dDone, si)
     int barEnd = el + tfMin - 1
     for j = 1 to 24
         if barEnd <= edgeOf(s, j)
@@ -443,7 +451,7 @@ int fcS = s != -1 ? s : mod >= 1020 and mod < 1140 ? 0 : -1
 float fcOpen = na
 float fcUsual = na
 if fcS != -1
-    fcOpen := s == fcS and not na(array.get(dO, fcS)) ? array.get(dO, fcS) : close
+    fcOpen := s == fcS and not na(array.get(dO, si)) ? array.get(dO, si) : close
     fcUsual := usualOf(fcS)
 float fcAtrPct = na(hATR) or na(fcOpen) ? na : hATR / fcOpen * 100
 bool lagsOk = not na(hR4) and hR1 > 0 and hR2 > 0 and hR3 > 0 and hR4 > 0 and not na(hTOld) and (time - hTOld) <= 5.5 * 86400000
@@ -468,7 +476,7 @@ int fcCall = -1
 if not na(fcPred)
     float mult = math.exp(fcPred) / fcUsual
     fcCall := mult < array.get(FC_CUT, fcS * 2) ? 0 : mult > array.get(FC_CUT, fcS * 2 + 1) ? 2 : 1
-if s != -1 and s == cur and na(array.get(dFcMed, s))
+if s != -1 and s == cur and na(array.get(dFcMed, si))
     array.set(dFcMed, s, fcMed)
 
 // ============================================================================================ lines
@@ -494,7 +502,7 @@ if newSess
         lPH := line.new(t0, prevH(s), t1, prevH(s), xloc=xloc.bar_time, color=prevCol, style=line.style_dashed)
         lPL := line.new(t0, prevL(s), t1, prevL(s), xloc=xloc.bar_time, color=prevCol, style=line.style_dashed)
         lPM := line.new(t0, (prevH(s) + prevL(s)) / 2, t1, (prevH(s) + prevL(s)) / 2, xloc=xloc.bar_time, color=color.new(prevCol, 50), style=line.style_dotted)
-if showFcLines and s != -1 and s == cur and not array.get(dDone, s)
+if showFcLines and s != -1 and s == cur and not array.get(dDone, si)
     float med = array.get(dFcMed, s)
     float lo = array.get(dL, s)
     float hi = array.get(dH, s)
@@ -513,7 +521,7 @@ if showFcLines and s != -1 and s == cur and not array.get(dDone, s)
             l90Up := line.new(t0, lo + r90, t1, lo + r90, xloc=xloc.bar_time, color=fcCol, style=line.style_dotted)
             l90Dn := line.new(t0, hi - r90, t1, hi - r90, xloc=xloc.bar_time, color=fcCol, style=line.style_dotted)
         line.set_y1(l90Up, lo + r90), line.set_y2(l90Up, lo + r90), line.set_y1(l90Dn, hi - r90), line.set_y2(l90Dn, hi - r90)
-if showIB and s != -1 and s == cur and array.get(wState, s) == 2 and na(lIBH)
+if showIB and s != -1 and s == cur and array.get(wState, si) == 2 and na(lIBH)
     int t1 = int(endTime(s))
     int t0 = int(time - (el - 60) * 60000)
     lIBH := line.new(t0, array.get(wH, s), t1, array.get(wH, s), xloc=xloc.bar_time, color=ibCol, style=line.style_dashed)
@@ -548,7 +556,7 @@ condOk(int cs, int ca, int cv) =>
 if barstate.islast and showTable and tfOk
     table.clear(T, 0, 0, 3, 79)
     row := 0
-    string sn = fcS == -1 ? "-" : array.get(NAMES, fcS)
+    string sn = fcS == -1 ? "-" : array.get(NAMES, math.max(fcS, 0))
     row := put("SESSION ODDS · NQ · " + (s == -1 ? "next: " + sn : sn), "", "", "", hdrBg, txtCol, "dev = 2010-06 -> 2022, OOT = 2025-07-10 -> 2026-11-24")
     // ---- size forecast
     if showFc and fcS != -1
@@ -559,12 +567,12 @@ if barstate.islast and showTable and tfOk
             row := put("median range " + ptsTxt(fcMed) + " pts", "", "", "", rowBg, txtCol, "")
             row := put("50%: " + ptsTxt(fc25) + "-" + ptsTxt(fc75) + " · 80%: " + ptsTxt(fc10) + "-" + ptsTxt(fc90), "", "", "", rowBg, txtCol, "In dev, half of sessions landed in the 50% band and four in five in the 80% band.")
             int k = fcS * 3 + fcCall
-            bool bigger = s == fcS and not na(array.get(dH, s)) and (array.get(dH, s) - array.get(dL, s)) / array.get(dO, s) * 100 > fcUsual
+            bool bigger = s == fcS and not na(array.get(dH, si)) and (array.get(dH, si) - array.get(dL, si)) / array.get(dO, si) * 100 > fcUsual
             row := put("called " + array.get(SIZEW, fcCall) + " → bigger than usual (" + ptsTxt(fcUsual / 100 * fcOpen) + " pts)", pctTxt(array.get(FC_DEV, k)), pctTxt(array.get(FC_OOT, k)), s == fcS ? (bigger ? "+" : "·") : "", rowBg, txtCol, nTip(array.get(FC_DEVN, k), array.get(FC_OOTN, k)))
-        if s == fcS and not na(array.get(dH, s))
-            float rr = array.get(dH, s) - array.get(dL, s)
-            int third = sizeOf(na(dayATR) ? na : rr / dayATR, array.get(dQ1, s), array.get(dQ2, s))
-            row := put("so far " + ptsTxt(rr) + " pts" + (na(fcMed) ? "" : " (" + str.tostring(math.round(rr / fcMed * 100)) + "% of median)") + (third >= 0 ? " · " + array.get(SIZEW, third) + " so far" : ""), "", "", "", rowBg, txtCol, "Size third = range / ATR vs the session's last 250 (small / normal / big).")
+        if s == fcS and not na(array.get(dH, si))
+            float rr = array.get(dH, si) - array.get(dL, si)
+            int third = sizeOf(na(dayATR) ? na : rr / dayATR, array.get(dQ1, si), array.get(dQ2, si))
+            row := put("so far " + ptsTxt(rr) + " pts" + (na(fcMed) ? "" : " (" + str.tostring(math.round(rr / fcMed * 100)) + "% of median)") + (third >= 0 ? " · " + array.get(SIZEW, math.max(third, 0)) + " so far" : ""), "", "", "", rowBg, txtCol, "Size third = range / ATR vs the session's last 250 (small / normal / big).")
     // ---- relative size
     if showRel and s > 0 and s == cur
         bool anyRow = false
@@ -584,8 +592,8 @@ if barstate.islast and showTable and tfOk
         bool anyRow = false
         // sequences and level touches for the current session
         if s != -1 and s == cur
-            float h = array.get(dH, s)
-            float l = array.get(dL, s)
+            float h = array.get(dH, si)
+            float l = array.get(dL, si)
             for k = 0 to array.size(SQ_TGT) - 1
                 if shown >= maxRows
                     break
@@ -652,7 +660,7 @@ if barstate.islast and showTable and tfOk
             if array.get(CK_K, k) == ckK and array.get(CK_THIRD, k) == ckThird and array.get(CK_LAST, k) == ckUp
                 string atTxt = ckK == 1 ? "02:00" : ckK == 2 ? "08:00" : "12:00"
                 string lastW = ckK == 1 ? "Asia" : array.get(NAMES, ckK - 1)
-                row := hdr("Day checkpoint " + atTxt + " · price " + array.get(array.from("bottom third", "middle", "top third"), ckThird) + " · " + lastW + (ckUp == 1 ? " up" : " down"))
+                row := hdr("Day checkpoint " + atTxt + " · price " + array.get(array.from("bottom third", "middle", "top third"), math.max(ckThird, 0)) + " · " + lastW + (ckUp == 1 ? " up" : " down"))
                 bool nh = dayHi > ckHi
                 bool nl = dayLo < ckLo
                 row := put("new day high later (above " + ptsTxt(ckHi) + ")", pctTxt(array.get(CKH_DEV, k)), pctTxt(array.get(CKH_OOT, k)), nh ? "+" : "·", rowBg, nh ? upCol : txtCol, nTip(array.get(CKH_DEVN, k), array.get(CKH_OOTN, k)))
