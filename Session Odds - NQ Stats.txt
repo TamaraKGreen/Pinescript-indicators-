@@ -41,7 +41,7 @@ var g_LVL = "========= Levels =========="
 showPrev   = input.bool(true, 'Prior session High / Low / Mid (with odds)', group=g_LVL, tooltip='Drawn when a session starts, in the prior session\'s colour. The label shows the best matching odds (dev % / OOT %) and gets a ✓ when the level trades.')
 showFcLines = input.bool(true, 'Forecast range targets', group=g_LVL, tooltip='Session low + forecast median range (above) and session high - forecast median range (below). Dotted = the 80% band\'s upper edge.')
 fcCol      = input.color(color.rgb(255, 152, 0), 'Forecast colour', group=g_LVL)
-showIB     = input.bool(true, 'IB High / Low (first hour)', group=g_LVL)
+showIB     = input.bool(true, 'Session IB High / Low (first hour)', group=g_LVL, tooltip='IB = the first hour of each session window, labelled with the session (e.g. NY PM IB = 12:00-13:00). The table also covers the NY 08-16 IB (08:00-09:00) and the RTH IB (09:30-10:30).')
 ibCol      = input.color(color.teal, 'IB colour', group=g_LVL)
 lineStyleIn = input.string('Dashed', 'Line style', options=['Solid', 'Dashed', 'Dotted'], group=g_LVL)
 lineWidth  = input.int(1, 'Line width', minval=1, maxval=4, group=g_LVL)
@@ -74,8 +74,10 @@ var string[] SIZEW  = array.from("small", "normal", "big")
 var string[] W_NAME = array.from("Asia", "London", "NY AM", "NY PM", "NY 08-16", "RTH")
 var int[] W_START   = array.from(1140, 120, 480, 720, 480, 570)
 var int[] W_LEN     = array.from(420, 360, 240, 300, 480, 390)
-var string[] IB_TXT  = array.from("Breaks IB high", "Breaks IB low", "Breaks either side", "Breaks both sides", "IB high breaks first", "IB low breaks first")
-var string[] IB_NTXT = array.from("IB high holds", "IB low holds", "Stays inside the IB", "One IB side holds", "High not broken first", "Low not broken first")
+var string[] IB_TXT  = array.from("Breaks IB high", "Breaks IB low", "Breaks either IB side", "Breaks both IB sides", "IB high breaks first", "IB low breaks first")
+var string[] IB_NTXT = array.from("IB high holds", "IB low holds", "Stays inside the IB", "One IB side holds", "IB high not broken first", "IB low not broken first")
+// window name for labels: the session names from the inputs, then NY 08-16 and RTH
+wName(int w) => w < 4 ? array.get(NAMES, math.max(math.min(w, 3), 0)) : array.get(W_NAME, w)
 var string[] HV_TXT  = array.from("High & low in opposite halves", "High & low both in 1st half")
 var string[] HV_NTXT = array.from("High & low in the same half", "New high or low in 2nd half")
 
@@ -655,13 +657,13 @@ if showIB and live and sessOn(s) and array.get(wState, si) == 2
     if na(ibH)
         ibH := newLn(array.get(wH, si), ibCol, lnStyle)
         ibL := newLn(array.get(wL, si), ibCol, lnStyle)
-        ibHL := newLbl(array.get(wH, si), "IB High", ibCol)
-        ibLL := newLbl(array.get(wL, si), "IB Low", ibCol)
+        ibHL := newLbl(array.get(wH, si), "", ibCol)
+        ibLL := newLbl(array.get(wL, si), "", ibCol)
         line.set_x1(ibH, sBar), line.set_x1(ibL, sBar)
     line.set_x2(ibH, bar_index), line.set_x2(ibL, bar_index)
     label.set_x(ibHL, bar_index), label.set_x(ibLL, bar_index)
-    label.set_text(ibHL, "IB High" + (array.get(wUp, si) ? " ✓ broken" : ""))
-    label.set_text(ibLL, "IB Low" + (array.get(wDn, si) ? " ✓ broken" : ""))
+    label.set_text(ibHL, array.get(NAMES, si) + " IB High" + (array.get(wUp, si) ? " ✓ broken" : ""))
+    label.set_text(ibLL, array.get(NAMES, si) + " IB Low" + (array.get(wDn, si) ? " ✓ broken" : ""))
 
 // ============================================================================================ table
 tPos = tblPos == 'Top Right' ? position.top_right : tblPos == 'Middle Right' ? position.middle_right : tblPos == 'Bottom Right' ? position.bottom_right : tblPos == 'Top Left' ? position.top_left : tblPos == 'Middle Left' ? position.middle_left : position.bottom_left
@@ -781,8 +783,8 @@ if barstate.islast and showTable
                         int k = array.get(best, key)
                         if k >= 0 and shown < maxRows
                             if not got
-                                r := hdrRow(T, r, "━━━ IB · " + array.get(W_NAME, w) + " ━━━")
-                                r := subRow(T, r, "IB " + pxTxt(array.get(wL, w)) + "-" + pxTxt(array.get(wH, w)), "Dev / OOT", "Status")
+                                r := hdrRow(T, r, "━━━ " + str.upper(wName(w)) + " IB ━━━")
+                                r := subRow(T, r, "Range " + pxTxt(array.get(wL, w)) + "-" + pxTxt(array.get(wH, w)), "Dev / OOT", "Status")
                                 got := true
                             int o = array.get(IB_OUT, k)
                             bool neg = array.get(IB_NEG, k) == 1
@@ -791,7 +793,7 @@ if barstate.islast and showTable
                             int f1 = array.get(wFirst, w)
                             bool hit = o == 1 ? u : o == 2 ? d : o == 3 ? (u or d) : o == 4 ? (u and d) : o == 5 ? f1 == 1 : f1 == 2
                             bool fin = (o == 5 or o == 6) and f1 != 0
-                            string txt = neg ? array.get(IB_NTXT, o - 1) : array.get(IB_TXT, o - 1)
+                            string txt = str.replace_all(neg ? array.get(IB_NTXT, o - 1) : array.get(IB_TXT, o - 1), "IB", wName(w) + " IB")
                             r := row3(T, r, txt, dvo(array.get(IB_DEV, k), array.get(IB_OOT, k)), ruleSt(hit, neg, fin), ruleCode(hit, neg, fin), "When: " + array.get(IB_LAB, k) + " · by the window's close · " + nTip(array.get(IB_DEVN, k), array.get(IB_OOTN, k)))
                             shown += 1
         // ---- high / low timing (halves of each running window)
@@ -806,7 +808,7 @@ if barstate.islast and showTable
                     for k = 0 to array.size(HV_WIN) - 1
                         if array.get(HV_WIN, k) == w and shown < maxRows and passes(array.get(HV_DEV, k), array.get(HV_DEVN, k), array.get(HV_OOT, k), array.get(HV_OOTN, k))
                             if not got
-                                r := hdrRow(T, r, "━━━ TIMING · " + array.get(W_NAME, w) + " ━━━")
+                                r := hdrRow(T, r, "━━━ " + str.upper(wName(w)) + " TIMING ━━━")
                                 r := subRow(T, r, "High / low", "Dev / OOT", "Status")
                                 got := true
                             int o = array.get(HV_OUT, k)
