@@ -564,7 +564,7 @@ int pv = s == 0 ? 3 : math.max(s - 1, 0)          // prior session
 bool live = tfOk and s != -1 and s == cur and not array.get(dDone, si)
 
 newLbl(float y, string txt, color c) => label.new(bar_index, y, txt, style=label.style_label_left, color=color.new(c, 100), textcolor=c, size=lblSz, textalign=text.align_left, text_font_family=font.family_monospace)
-newLn(float y, color c, int st) => line.new(bar_index, y, bar_index, y, color=c, style=st, width=lineWidth)
+newLn(float y, color c, string st) => line.new(bar_index, y, bar_index, y, color=c, style=st, width=lineWidth)
 
 // session box
 var int sBar = na
@@ -587,8 +587,8 @@ if newSess
     for j = 0 to 4
         line.delete(array.get(pvLn, j))
         label.delete(array.get(pvLb, j))
-        array.set(pvLn, j, na)
-        array.set(pvLb, j, na)
+        array.set(pvLn, j, line(na))
+        array.set(pvLb, j, label(na))
         array.set(pvY, j, na)
     if showPrev and sessOn(s) and not na(prevH(s))
         array.set(pvY, 0, prevH(s)), array.set(pvY, 1, prevL(s)), array.set(pvY, 2, (prevH(s) + prevL(s)) / 2)
@@ -622,8 +622,8 @@ if newSess
     for j = 0 to 3
         line.delete(array.get(fcLn, j))
         label.delete(array.get(fcLb, j))
-        array.set(fcLn, j, na)
-        array.set(fcLb, j, na)
+        array.set(fcLn, j, line(na))
+        array.set(fcLb, j, label(na))
 if showFcLines and live and sessOn(s) and not na(array.get(dFcMed, si))
     float med = array.get(dFcMed, si)
     float r90 = med * math.exp(qOf(4) - qOf(2))
@@ -791,7 +791,7 @@ if barstate.islast and showTable
                             int f1 = array.get(wFirst, w)
                             bool hit = o == 1 ? u : o == 2 ? d : o == 3 ? (u or d) : o == 4 ? (u and d) : o == 5 ? f1 == 1 : f1 == 2
                             bool fin = (o == 5 or o == 6) and f1 != 0
-                            string txt = array.get(neg ? IB_NTXT : IB_TXT, o - 1)
+                            string txt = neg ? array.get(IB_NTXT, o - 1) : array.get(IB_TXT, o - 1)
                             r := row3(T, r, txt, dvo(array.get(IB_DEV, k), array.get(IB_OOT, k)), ruleSt(hit, neg, fin), ruleCode(hit, neg, fin), "When: " + array.get(IB_LAB, k) + " · by the window's close · " + nTip(array.get(IB_DEVN, k), array.get(IB_OOTN, k)))
                             shown += 1
         // ---- high / low timing (halves of each running window)
@@ -818,7 +818,7 @@ if barstate.islast and showTable
                             bool fin = o == 2 and inSecond and not sofar
                             string st = not inSecond ? "1st half" : fin ? (neg ? "Hit ✓" : "Invalidated") : yes ? "So far ✓" : "Pending"
                             int code = not inSecond ? 2 : fin ? (neg ? 1 : 3) : yes ? 1 : 2
-                            r := row3(T, r, array.get(neg ? HV_NTXT : HV_TXT, o - 1), dvo(array.get(HV_DEV, k), array.get(HV_OOT, k)), st, code, "Halves split at the window's midpoint · " + nTip(array.get(HV_DEVN, k), array.get(HV_OOTN, k)))
+                            r := row3(T, r, neg ? array.get(HV_NTXT, o - 1) : array.get(HV_TXT, o - 1), dvo(array.get(HV_DEV, k), array.get(HV_OOT, k)), st, code, "Halves split at the window's midpoint · " + nTip(array.get(HV_DEVN, k), array.get(HV_OOTN, k)))
                             shown += 1
         // ---- day high / low checkpoint
         if showCk and ckK > 0 and s > 0
@@ -827,7 +827,7 @@ if barstate.islast and showTable
                     string atTxt = ckK == 1 ? "02:00" : ckK == 2 ? "08:00" : "12:00"
                     string lastW = array.get(NAMES, ckK - 1)
                     r := hdrRow(T, r, "━━━ DAY HIGH / LOW (from " + atTxt + ") ━━━")
-                    r := noteRow(T, r, "At " + atTxt + " price was in the " + array.get(array.from("bottom third", "middle", "top third"), math.max(ckThird, 0)) + " of the day, " + lastW + " closed " + (ckUp == 1 ? "up" : "down"), "Day = from the 19:00 Asia open. 'Later' = got time until 17:00.")
+                    r := noteRow(T, r, "At " + atTxt + " price was in the " + array.get(array.from("bottom third", "middle", "top third"), math.max(ckThird, 0)) + " of the day, " + lastW + " closed " + (ckUp == 1 ? "up" : "down"), "Day = from the 19:00 Asia open. 'Later' = any time until 17:00.")
                     r := subRow(T, r, "Later today", "Dev / OOT", "Status")
                     bool nh = dayHi > ckHi
                     bool nl = dayLo < ckLo
