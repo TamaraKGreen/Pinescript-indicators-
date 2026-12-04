@@ -4,8 +4,8 @@
 // for the last few days, with POC / VAH / VAL, and every session POC tracked until price trades back through it.
 // A POC nobody has traded since its session ended is "naked": its line runs to the right until it gets hit.
 //
-// Table: the naked POCs nearest to price, how often POCs from each session got revisited on this chart, and the
-// research rates (NQ 1m 2020-2025 / out of time Jul 2025-Nov 2026, research/naked_poc in nq-futures-stats-research).
+// Table: the naked POCs nearest to price with research fill odds (NQ 1m 2020-2025, research/naked_poc in
+// nq-futures-stats-research), and how often POCs from each session got revisited on this chart.
 // Research finding: fill rates match a random walk at the same distance - POCs get revisited because they are close,
 // not because they pull price - and the first touch holds no better than the session midpoint does. Use them as
 // likely-to-be-visited reference levels, not as magnets or bounce levels.
@@ -52,11 +52,13 @@ showStats  = input.bool(true, 'Session volume label', group=g_LVL)
 lblSizeIn  = input.string('Small', 'Label size', options=['Tiny', 'Small', 'Normal'], group=g_LVL)
 
 var g_NKD = "========= Naked POCs =========="
-showNaked  = input.bool(true, 'Naked POC lines', inline='nk', group=g_NKD)
-nakedCol   = input.color(color.rgb(255, 235, 59), '', inline='nk', group=g_NKD)
+showNaked  = input.bool(true, 'Naked POC lines', group=g_NKD)
+nkSessCol  = input.bool(true, 'Session colour', inline='nkc', group=g_NKD, tooltip='Lines and labels in the colour of the session the POC came from. Off: the colour on the right.')
+nakedCol   = input.color(color.rgb(66, 66, 66), '', inline='nkc', group=g_NKD)
+nakedW     = input.int(2, 'Line width', minval=1, maxval=4, group=g_NKD)
 nakedDays  = input.int(10, 'Track for (days)', minval=5, maxval=20, group=g_NKD, tooltip='A naked POC is dropped after this many trading days. The 5-day fill stats need at least 5.')
 nakedLbl   = input.bool(true, 'Labels', group=g_NKD)
-showFilled = input.bool(true, 'Keep revisited POC lines (shown days only)', group=g_NKD)
+showFilled = input.bool(true, 'Keep revisited POC lines + labels (shown days only)', group=g_NKD, tooltip='A revisited POC keeps its line up to the bar that touched it, with a "hit" label there.')
 
 var g_TBL = "========= Statistics Table =========="
 showTable  = input.bool(true, 'Show table', group=g_TBL)
@@ -64,7 +66,6 @@ tblPos     = input.string('Top Right', 'Position', options=['Top Right', 'Middle
 tblSize    = input.string('Small', 'Text size', options=['Tiny', 'Small', 'Normal'], group=g_TBL)
 maxList    = input.int(6, 'Naked POCs listed', minval=1, maxval=15, group=g_TBL)
 showChart  = input.bool(true, 'Fill rates on this chart', group=g_TBL)
-showRes    = input.bool(true, 'Research fill rates', group=g_TBL)
 
 // ============================================================================================ session engine
 TZ = "America/New_York"
@@ -72,6 +73,7 @@ var string[] NAMES = array.from(nmAsia, nmLondon, nmNYAM, nmNYPM)
 sessOfMin(int m) => m >= 1140 or m < 120 ? 0 : m < 480 ? 1 : m < 720 ? 2 : m < 1020 ? 3 : -1
 sessCol(int i) => i == 0 ? colAsia : i == 1 ? colLondon : i == 2 ? colNYAM : colNYPM
 sessOn(int i) => i == 0 ? showAsia : i == 1 ? showLondon : i == 2 ? showNYAM : showNYPM
+nkCol(int sid) => nkSessCol ? sessCol(sid) : nakedCol
 lblSz = lblSizeIn == 'Tiny' ? size.tiny : lblSizeIn == 'Normal' ? size.normal : size.small
 
 bool tfOk = timeframe.isintraday and timeframe.in_seconds() <= 3600
@@ -126,6 +128,7 @@ type NPoc
     int day
     int t
     line ln
+    label lb
     int h1 = -1
     int h2 = -1
     int h3 = -1
@@ -258,7 +261,7 @@ if barstate.isconfirmed
             if not na(pr.poc)
                 NPoc np = NPoc.new(pr.poc, cur, sessCnt, dayN, sTime, na)
                 if showNaked and sessOn(cur)
-                    np.ln := line.new(bar_index - 1, pr.poc, bar_index, pr.poc, color=nakedCol, style=line.style_dashed, extend=extend.right)
+                    np.ln := line.new(bar_index - 1, pr.poc, bar_index, pr.poc, color=nkCol(cur), width=nakedW, style=line.style_dashed, extend=extend.right)
                 naked.push(np)
         cur := -1
 
@@ -274,6 +277,7 @@ if barstate.isconfirmed
                     NPoc f = filledArr.get(i)
                     if f.day <= dayN - daysShow
                         line.delete(f.ln)
+                        label.delete(f.lb)
                         filledArr.remove(i)
         cur := s
         sBar := bar_index
@@ -313,8 +317,10 @@ if barstate.isconfirmed
                     if showFilled and np.day > dayN - daysShow
                         np.ln.set_extend(extend.none)
                         np.ln.set_x2(bar_index)
-                        np.ln.set_color(color.new(nakedCol, 55))
+                        np.ln.set_color(color.new(nkCol(np.sid), 40))
                         np.ln.set_style(line.style_dotted)
+                        if nakedLbl
+                            np.lb := label.new(bar_index, np.p, array.get(NAMES, np.sid) + " POC " + str.format_time(np.t, "MM/dd", TZ) + " · hit", style=label.style_label_left, color=color.new(color.black, 100), textcolor=color.new(nkCol(np.sid), 20), size=lblSz, text_font_family=font.family_monospace)
                         filledArr.push(np)
                     else
                         np.ln.delete()
@@ -358,16 +364,11 @@ if barstate.islast
     if showNaked and nakedLbl
         for np in naked
             if sessOn(np.sid) and sessCnt - np.born <= trackSess
-                nkLbl.push(label.new(bar_index + 3, np.p, array.get(NAMES, np.sid) + " POC " + str.format_time(np.t, "MM/dd", TZ), style=label.style_label_left, color=color.new(color.black, 100), textcolor=nakedCol, size=lblSz, text_font_family=font.family_monospace))
+                nkLbl.push(label.new(bar_index + 3, np.p, array.get(NAMES, np.sid) + " POC " + str.format_time(np.t, "MM/dd", TZ) + " · naked", style=label.style_label_left, color=color.new(color.black, 100), textcolor=nkCol(np.sid), size=lblSz, text_font_family=font.family_monospace))
 
 // ============================================================================================ table
 // research (research/naked_poc): share of POCs hit, by distance from the next session's open (% of price)
-// dev 2020-01 -> 2025-07 / out of time 2025-07 -> 2026-11
-var string[] D_LBL = array.from("< 0.1%", "0.1-0.25%", "0.25-0.5%", "0.5-1%", "> 1%")
-var string[] R_NS  = array.from("92 / 93", "67 / 76", "46 / 45", "25 / 27", "11 / 14")
-var string[] R_ND  = array.from("97 / 96", "85 / 89", "74 / 73", "59 / 57", "47 / 48")
-var string[] R_5D  = array.from("99 / 98", "93 / 95", "89 / 90", "81 / 80", "72 / 78")
-var string[] R_RW  = array.from("91", "67", "46", "25", "12")
+// 2020-01 -> 2025-07 (out of time 2025-07 -> 2026-11 within a few points)
 var int[] R_NS_DEV = array.from(92, 67, 46, 25, 11)
 var int[] R_ND_DEV = array.from(97, 85, 74, 59, 47)
 bucket(float pct) => pct < 0.1 ? 0 : pct < 0.25 ? 1 : pct < 0.5 ? 2 : pct < 1.0 ? 3 : 4
@@ -454,24 +455,3 @@ if barstate.islast and showTable
                 cellTx(T, 3, r, pctTx(stHit.get(b + 2), stN.get(b + 2)), CELL_BG, CELL_TX, tipC)
                 cellTx(T, 4, r, str.tostring(stN.get(b)), CELL_BG, CELL_TX, tipC)
                 r += 1
-        // research
-        if showRes
-            hdr(T, r, "━━━ RESEARCH · 2020-25 / OOT ━━━")
-            r += 1
-            string tipR = "NQ 1m, back-adjusted. Share of session POCs hit, by the POC's distance from the next session's open (% of price). Each cell: 2020-01 to 2025-07 / out of time 2025-07 to 2026-11. RW = what a random walk gives at the same distance (next session)."
-            cellTx(T, 0, r, "Distance", SUB_BG, color.white, tipR)
-            cellTx(T, 1, r, "Next sess", SUB_BG, color.white, tipR)
-            cellTx(T, 2, r, "Next day", SUB_BG, color.white, tipR)
-            cellTx(T, 3, r, "5 days", SUB_BG, color.white, tipR)
-            cellTx(T, 4, r, "RW", SUB_BG, color.white, tipR)
-            r += 1
-            for i = 0 to 4
-                cellTx(T, 0, r, D_LBL.get(i), CELL_BG, CELL_TX, tipR)
-                cellTx(T, 1, r, R_NS.get(i), CELL_BG, CELL_TX, tipR)
-                cellTx(T, 2, r, R_ND.get(i), CELL_BG, CELL_TX, tipR)
-                cellTx(T, 3, r, R_5D.get(i), CELL_BG, CELL_TX, tipR)
-                cellTx(T, 4, r, R_RW.get(i), CELL_BG, color.gray, tipR)
-                r += 1
-            cellTx(T, 0, r, "Hit rates = random walk: POCs get revisited\nbecause they're close, not because they pull.\nFirst touch holds 56% vs 56% for the session\nmid: no bounce edge.", color.yellow, CELL_TX, "First touch: price moved 0.1% of price back to the side it came from before moving 0.1% through. POC 55.8% (2020-25) / 55.8% (OOT), session midpoint 56.2% / 57.3%.")
-            table.merge_cells(T, 0, r, 4, r)
-            r += 1
