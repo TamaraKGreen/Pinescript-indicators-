@@ -10,8 +10,12 @@
 // not because they pull price - and the first touch holds no better than the session midpoint does. Use them as
 // likely-to-be-visited reference levels, not as magnets or bounce levels.
 //
+// Profile: total volume (value area brighter), or split into buy (aggressive buyers) and sell (aggressive sellers) volume
+// per row. TradingView's buy / sell split is a rough guide: checked against another NQ feed, its daily delta only
+// correlated ~0.6 (research/delta in nq-futures-stats-research); total volume matched within ~2%.
 // Data: TradingView footprint (request.footprint, Premium / Ultimate) when it exists; otherwise each bar's volume is
-// spread evenly over its range (the method the research uses), and the session label says "est.".
+// spread evenly over its range (the method the research uses) and, in split mode, given to buyers if the bar closed
+// up, sellers if down. Sessions built that way say "est.".
 // Continuous contracts (NQ1!) jump at the quarterly roll: POCs from before a roll are off by the roll gap unless the
 // chart's back-adjustment setting is on.
 //@version=6
@@ -36,6 +40,9 @@ boxTransp  = input.int(94, 'Box transparency', minval=0, maxval=100, group=g_SES
 
 var g_PROF = "========= Profile =========="
 daysShow   = input.int(5, 'Days to show', minval=1, maxval=10, group=g_PROF, tooltip='Profiles of the last N trading days (a day starts with Asia at 19:00). Older profiles are removed.')
+profMode   = input.string('Buy / Sell', 'Profile', options=['Total', 'Buy / Sell'], group=g_PROF, tooltip='Total: one profile, value area brighter. Buy / Sell: each row shows aggressive buy volume then sell volume, drawn from the session start.')
+buyCol     = input.color(color.new(color.teal, 40), 'Buy / Sell colours', inline='bs', group=g_PROF)
+sellCol    = input.color(color.new(color.red, 40), '', inline='bs', group=g_PROF)
 rowsN      = input.int(40, 'Rows per session', minval=10, maxval=150, group=g_PROF)
 widthPct   = input.int(35, 'Profile width (% of session)', minval=5, maxval=100, group=g_PROF)
 fpTicks    = input.int(4, 'Row size for POC / VA (ticks)', minval=1, maxval=100, group=g_PROF, tooltip='The POC and value area are found at this resolution (4 ticks = 1 point on NQ, as in the research). The drawing is then grouped into the rows above.')
@@ -88,19 +95,23 @@ int trackSess = nakedDays * 4
 
 fp = request.footprint(fpTicks, vaPct)
 
-// volume at price of this bar: footprint rows, or the bar's volume spread evenly over its range
-addBar(map<int, float> mv) =>
+// buy / sell volume at price of this bar: footprint rows, or the bar's volume spread evenly over its range and given to
+// buyers if the bar closed up, sellers if down (half each on a doji)
+addBar(map<int, float> mb, map<int, float> ms) =>
     bool est = na(fp)
     if not est
         for r in fp.rows()
             int k = int(math.round(r.down_price() / fineSz))
-            mv.put(k, nz(mv.get(k)) + r.total_volume())
+            mb.put(k, nz(mb.get(k)) + r.buy_volume())
+            ms.put(k, nz(ms.get(k)) + r.sell_volume())
     else if volume > 0
         int k0 = int(math.floor(low / fineSz))
         int k1 = int(math.floor(high / fineSz))
         float per = volume / (k1 - k0 + 1)
+        float wb = close > open ? 1.0 : close < open ? 0.0 : 0.5
         for k = k0 to k1
-            mv.put(k, nz(mv.get(k)) + per)
+            mb.put(k, nz(mb.get(k)) + per * wb)
+            ms.put(k, nz(ms.get(k)) + per * (1 - wb))
     est
 
 fmtV(float x) =>
@@ -115,6 +126,7 @@ type Prof
     float vol
     polyline pAll
     polyline pVa
+    polyline pSell
     box bx
     line lPoc
     line lVah
@@ -134,7 +146,8 @@ type NPoc
     int h3 = -1
 
 // state
-var map<int, float> mV = map.new<int, float>()
+var map<int, float> mB = map.new<int, float>()
+var map<int, float> mS = map.new<int, float>()
 var int cur = -1
 var int sBar = na
 var int sTime = na
@@ -157,6 +170,8 @@ delProf(Prof pr) =>
             pr.pAll.delete()
         if not na(pr.pVa)
             pr.pVa.delete()
+        if not na(pr.pSell)
+            pr.pSell.delete()
         box.delete(pr.bx)
         line.delete(pr.lPoc)
         line.delete(pr.lVah)
@@ -178,22 +193,42 @@ profPoly(float[] rv, float maxR, int W, int x1, float top, float gap, int i0, in
     pts.push(chart.point.from_index(x1, top - (i1 + 1) * gap))
     polyline.new(pts, closed=true, line_color=c, fill_color=c)
 
+// sell part of a split row: from the end of the buy bar to the end of buy + sell
+sellPoly(float[] rb, float[] rs, float maxR, int W, int x1, float top, float gap, color c) =>
+    int n = rb.size()
+    chart.point[] pts = array.new<chart.point>()
+    for i = 0 to n - 1
+        int wB = int(math.round(rb.get(i) / maxR * W))
+        int wS = int(math.round(rs.get(i) / maxR * W))
+        pts.push(chart.point.from_index(x1 + wB + wS, top - i * gap))
+        pts.push(chart.point.from_index(x1 + wB + wS, top - (i + 1) * gap))
+    for i = n - 1 to 0
+        int wB = int(math.round(rb.get(i) / maxR * W))
+        pts.push(chart.point.from_index(x1 + wB, top - (i + 1) * gap))
+        pts.push(chart.point.from_index(x1 + wB, top - i * gap))
+    polyline.new(pts, closed=true, line_color=c, fill_color=c)
+
 // POC / value area of one session (at fpTicks resolution) and, if draw, its profile
-drawProfile(map<int, float> mv, float pH, float pL, int x1, int x2, int sid, bool est, bool live_, bool draw) =>
+drawProfile(map<int, float> mb, map<int, float> ms, float pH, float pL, int x1, int x2, int sid, bool est, bool live_, bool draw) =>
     Prof pr = Prof.new(dayN, na, na, na, 0.0)
-    if mv.size() > 0
+    if mb.size() > 0
         int kMin = na
         int kMax = na
-        for k in mv.keys()
+        for k in mb.keys()
             kMin := na(kMin) ? k : math.min(kMin, k)
             kMax := na(kMax) ? k : math.max(kMax, k)
         int n = kMax - kMin + 1
         float[] fv = array.new_float(n, 0)
+        float[] fb = array.new_float(n, 0)
         float tot = 0.0
-        for k in mv.keys()
-            float v = nz(mv.get(k))
+        float totB = 0.0
+        for k in mb.keys()
+            float vb = nz(mb.get(k))
+            float v = vb + nz(ms.get(k))
             fv.set(k - kMin, fv.get(k - kMin) + v)
+            fb.set(k - kMin, fb.get(k - kMin) + vb)
             tot += v
+            totB += vb
         int pi = 0
         float mx = 0.0
         for i = 0 to n - 1
@@ -221,32 +256,41 @@ drawProfile(map<int, float> mv, float pH, float pL, int x1, int x2, int sid, boo
             float bot = math.min(pL, kMin * fineSz)
             float gap = (top - bot) / rowsN
             float[] rv = array.new_float(rowsN, 0)
+            float[] rb = array.new_float(rowsN, 0)
             for i = 0 to n - 1
                 float c = (kMin + i + 0.5) * fineSz
                 int r = math.min(math.max(int(math.floor((top - c) / gap)), 0), rowsN - 1)
                 rv.set(r, rv.get(r) + fv.get(i))
+                rb.set(r, rb.get(r) + fb.get(i))
             float maxR = rv.max()
             int W = math.max(int(math.round((x2 - x1) * widthPct / 100)), 1)
             color sc = sessCol(sid)
             if showBox
                 pr.bx := box.new(x1, pH, x2, pL, bgcolor=color.new(sc, boxTransp), border_color=color.new(sc, 60), border_style=line.style_dotted)
-            pr.pAll := profPoly(rv, maxR, W, x1, top, gap, 0, rowsN - 1, color.new(sc, outTransp))
-            int i0 = -1
-            int i1 = -1
-            for i = 0 to rowsN - 1
-                float m = top - (i + 0.5) * gap
-                if m <= pr.vah and m >= pr.val
-                    i0 := i0 == -1 ? i : i0
-                    i1 := i
-            if i0 != -1
-                pr.pVa := profPoly(rv, maxR, W, x1, top, gap, i0, i1, color.new(sc, vaTransp))
+            if profMode == 'Buy / Sell'
+                float[] rs = array.new_float(rowsN, 0)
+                for i = 0 to rowsN - 1
+                    rs.set(i, rv.get(i) - rb.get(i))
+                pr.pAll := profPoly(rb, maxR, W, x1, top, gap, 0, rowsN - 1, buyCol)
+                pr.pSell := sellPoly(rb, rs, maxR, W, x1, top, gap, sellCol)
+            else
+                pr.pAll := profPoly(rv, maxR, W, x1, top, gap, 0, rowsN - 1, color.new(sc, outTransp))
+                int i0 = -1
+                int i1 = -1
+                for i = 0 to rowsN - 1
+                    float m = top - (i + 0.5) * gap
+                    if m <= pr.vah and m >= pr.val
+                        i0 := i0 == -1 ? i : i0
+                        i1 := i
+                if i0 != -1
+                    pr.pVa := profPoly(rv, maxR, W, x1, top, gap, i0, i1, color.new(sc, vaTransp))
             if showPoc
                 pr.lPoc := line.new(x1, pr.poc, x2, pr.poc, color=pocCol, width=2)
             if showVA
                 pr.lVah := line.new(x1, pr.vah, x2, pr.vah, color=vaCol, style=line.style_dotted)
                 pr.lVal := line.new(x1, pr.val, x2, pr.val, color=vaCol, style=line.style_dotted)
             if showStats
-                string txt = array.get(NAMES, sid) + (live_ ? " (live)" : "") + " · vol " + fmtV(tot) + " · POC " + str.tostring(pr.poc, format.mintick) + (est ? " · est." : "")
+                string txt = array.get(NAMES, sid) + (live_ ? " (live)" : "") + " · vol " + fmtV(tot) + (profMode == 'Buy / Sell' ? " · " + str.tostring(totB / tot * 100, "0") + "% buy" : "") + " · POC " + str.tostring(pr.poc, format.mintick) + (est ? " · est." : "")
                 pr.lb := label.new(x1, pH, txt, style=label.style_label_lower_left, color=color.new(color.black, 100), textcolor=sc, size=lblSz, textalign=text.align_left, text_font_family=font.family_monospace)
     pr
 
@@ -255,7 +299,7 @@ if barstate.isconfirmed
     // 1) a session ends: draw it, start tracking its POC
     if cur != -1 and (s != cur or bigGap)
         if nBars > 0
-            Prof pr = drawProfile(mV, sH, sL, sBar, bar_index - 1, cur, nEst > 0, false, sessOn(cur))
+            Prof pr = drawProfile(mB, mS, sH, sL, sBar, bar_index - 1, cur, nEst > 0, false, sessOn(cur))
             if sessOn(cur)
                 kept.push(pr)
             if not na(pr.poc)
@@ -284,7 +328,8 @@ if barstate.isconfirmed
         sTime := time
         sH := high
         sL := low
-        mV.clear()
+        mB.clear()
+        mS.clear()
         nEst := 0
         nBars := 0
 
@@ -292,7 +337,7 @@ if barstate.isconfirmed
     if cur != -1
         sH := math.max(sH, high)
         sL := math.min(sL, low)
-        bool e = addBar(mV)
+        bool e = addBar(mB, mS)
         nEst += e ? 1 : 0
         nBars += 1
 
@@ -343,17 +388,18 @@ if barstate.islast
     delProf(live)
     live := na
     if cur != -1 and sessOn(cur)
-        map<int, float> lv = mV.copy()
+        map<int, float> lb = mB.copy()
+        map<int, float> ls = mS.copy()
         float lh = sH
         float ll = sL
         int x2 = barstate.isconfirmed ? bar_index : bar_index - 1
         bool e = false
         if not barstate.isconfirmed and s == cur and not bigGap
-            e := addBar(lv)
+            e := addBar(lb, ls)
             lh := math.max(sH, high)
             ll := math.min(sL, low)
             x2 := bar_index
-        live := drawProfile(lv, lh, ll, sBar, x2, cur, nEst > 0 or e, true, true)
+        live := drawProfile(lb, ls, lh, ll, sBar, x2, cur, nEst > 0 or e, true, true)
 
 // naked POC labels at the right edge
 var label[] nkLbl = array.new_label()
