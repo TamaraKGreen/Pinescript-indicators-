@@ -73,6 +73,7 @@ tblPos     = input.string('Top Right', 'Position', options=['Top Right', 'Middle
 tblSize    = input.string('Small', 'Text size', options=['Tiny', 'Small', 'Normal'], group=g_TBL)
 maxList    = input.int(6, 'Naked POCs listed', minval=1, maxval=15, group=g_TBL)
 showChart  = input.bool(true, 'Fill rates on this chart', group=g_TBL)
+showDist   = input.bool(true, 'Fill rates by distance on this chart', group=g_TBL, tooltip='POCs grouped by their distance from the first price after their session ended, as % of price.')
 
 // ============================================================================================ session engine
 TZ = "America/New_York"
@@ -92,6 +93,7 @@ int HZ1 = 1      // next session
 int HZ2 = 4      // next trading day (4 sessions)
 int HZ3 = 20     // 5 trading days
 int trackSess = nakedDays * 4
+bucket(float pct) => pct < 0.1 ? 0 : pct < 0.25 ? 1 : pct < 0.5 ? 2 : pct < 1.0 ? 3 : 4
 
 fp = request.footprint(fpTicks, vaPct)
 
@@ -141,6 +143,7 @@ type NPoc
     int t
     line ln
     label lb
+    int bk = 0
     int h1 = -1
     int h2 = -1
     int h3 = -1
@@ -163,6 +166,8 @@ var NPoc[] naked = array.new<NPoc>()
 var NPoc[] filledArr = array.new<NPoc>()
 var int[] stN = array.new_int(12, 0)
 var int[] stHit = array.new_int(12, 0)
+var int[] dN = array.new_int(15, 0)      // by distance bucket (5) x horizon (3)
+var int[] dHit = array.new_int(15, 0)
 
 delProf(Prof pr) =>
     if not na(pr)
@@ -180,6 +185,14 @@ delProf(Prof pr) =>
 
 bump(int[] a, int i) =>
     a.set(i, a.get(i) + 1)
+
+// count one POC for horizon j (0 next session, 1 next day, 2 five days) by session and by distance
+tally(int sid, int bk, int j, bool hit) =>
+    bump(stN, sid * 3 + j)
+    bump(dN, bk * 3 + j)
+    if hit
+        bump(stHit, sid * 3 + j)
+        bump(dHit, bk * 3 + j)
 
 // histogram outline of rows i0..i1 as one closed polyline
 profPoly(float[] rv, float maxR, int W, int x1, float top, float gap, int i0, int i1, color c) =>
@@ -304,6 +317,7 @@ if barstate.isconfirmed
                 kept.push(pr)
             if not na(pr.poc)
                 NPoc np = NPoc.new(pr.poc, cur, sessCnt, dayN, sTime, na)
+                np.bk := bucket(math.abs(pr.poc - open) / open * 100)
                 if showNaked and sessOn(cur)
                     np.ln := line.new(bar_index - 1, pr.poc, bar_index, pr.poc, color=nkCol(cur), width=nakedW, style=line.style_dashed, extend=extend.right)
                 naked.push(np)
@@ -346,17 +360,13 @@ if barstate.isconfirmed
         for i = naked.size() - 1 to 0
             NPoc np = naked.get(i)
             int age = sessCnt - np.born
-            int base = np.sid * 3
             if low <= np.p and high >= np.p
                 if np.h1 == -1
-                    bump(stN, base)
-                    bump(stHit, base)
+                    tally(np.sid, np.bk, 0, true)
                 if np.h2 == -1
-                    bump(stN, base + 1)
-                    bump(stHit, base + 1)
+                    tally(np.sid, np.bk, 1, true)
                 if np.h3 == -1
-                    bump(stN, base + 2)
-                    bump(stHit, base + 2)
+                    tally(np.sid, np.bk, 2, true)
                 naked.remove(i)
                 if not na(np.ln)
                     if showFilled and np.day > dayN - daysShow
@@ -372,13 +382,13 @@ if barstate.isconfirmed
             else
                 if age > HZ1 and np.h1 == -1
                     np.h1 := 0
-                    bump(stN, base)
+                    tally(np.sid, np.bk, 0, false)
                 if age > HZ2 and np.h2 == -1
                     np.h2 := 0
-                    bump(stN, base + 1)
+                    tally(np.sid, np.bk, 1, false)
                 if age > HZ3 and np.h3 == -1
                     np.h3 := 0
-                    bump(stN, base + 2)
+                    tally(np.sid, np.bk, 2, false)
                 if age > math.max(trackSess, HZ3)
                     line.delete(np.ln)
                     naked.remove(i)
@@ -417,7 +427,7 @@ if barstate.islast
 // 2020-01 -> 2025-07 (out of time 2025-07 -> 2026-11 within a few points)
 var int[] R_NS_DEV = array.from(92, 67, 46, 25, 11)
 var int[] R_ND_DEV = array.from(97, 85, 74, 59, 47)
-bucket(float pct) => pct < 0.1 ? 0 : pct < 0.25 ? 1 : pct < 0.5 ? 2 : pct < 1.0 ? 3 : 4
+var string[] D_LBL = array.from("< 0.1%", "0.1-0.25%", "0.25-0.5%", "0.5-1%", "> 1%")
 
 tPos = tblPos == 'Top Right' ? position.top_right : tblPos == 'Middle Right' ? position.middle_right : tblPos == 'Bottom Right' ? position.bottom_right : tblPos == 'Top Left' ? position.top_left : tblPos == 'Middle Left' ? position.middle_left : position.bottom_left
 tSz = tblSize == 'Tiny' ? size.tiny : tblSize == 'Normal' ? size.normal : size.small
@@ -500,4 +510,23 @@ if barstate.islast and showTable
                 cellTx(T, 2, r, pctTx(stHit.get(b + 1), stN.get(b + 1)), CELL_BG, CELL_TX, tipC)
                 cellTx(T, 3, r, pctTx(stHit.get(b + 2), stN.get(b + 2)), CELL_BG, CELL_TX, tipC)
                 cellTx(T, 4, r, str.tostring(stN.get(b)), CELL_BG, CELL_TX, tipC)
+                r += 1
+        // fill rates by distance, this chart
+        if showDist
+            hdr(T, r, "━━━ BY DISTANCE · THIS CHART ━━━")
+            r += 1
+            string tipD = "Session POCs grouped by their distance from the first price after their session ended (% of price), and the share traded again within the next session / the next 4 sessions / 20 sessions, counted on this chart. n = POCs counted for the next-session column. Research on NQ 2020-2025, same order: <0.1% 92/97/99, 0.1-0.25% 67/85/93, 0.25-0.5% 46/74/89, 0.5-1% 25/59/81, >1% 11/47/72."
+            cellTx(T, 0, r, "Distance", SUB_BG, color.white, tipD)
+            cellTx(T, 1, r, "Next sess", SUB_BG, color.white, tipD)
+            cellTx(T, 2, r, "Next day", SUB_BG, color.white, tipD)
+            cellTx(T, 3, r, "5 days", SUB_BG, color.white, tipD)
+            cellTx(T, 4, r, "n", SUB_BG, color.white, tipD)
+            r += 1
+            for i = 0 to 4
+                int b = i * 3
+                cellTx(T, 0, r, D_LBL.get(i), CELL_BG, CELL_TX, tipD)
+                cellTx(T, 1, r, pctTx(dHit.get(b), dN.get(b)), CELL_BG, CELL_TX, tipD)
+                cellTx(T, 2, r, pctTx(dHit.get(b + 1), dN.get(b + 1)), CELL_BG, CELL_TX, tipD)
+                cellTx(T, 3, r, pctTx(dHit.get(b + 2), dN.get(b + 2)), CELL_BG, CELL_TX, tipD)
+                cellTx(T, 4, r, str.tostring(dN.get(b)), CELL_BG, CELL_TX, tipD)
                 r += 1
