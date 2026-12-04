@@ -1,0 +1,477 @@
+// This Pine Script® code is subject to the terms of the Mozilla Public License 2.0 at https://mozilla.org/MPL/2.0/
+// Session Volume Profile + Naked POCs
+// Volume profile per NQ session (NY time: Asia 19:00-02:00, London 02:00-08:00, NY AM 08:00-12:00, NY PM 12:00-17:00)
+// for the last few days, with POC / VAH / VAL, and every session POC tracked until price trades back through it.
+// A POC nobody has traded since its session ended is "naked": its line runs to the right until it gets hit.
+//
+// Table: the naked POCs nearest to price, how often POCs from each session got revisited on this chart, and the
+// research rates (NQ 1m 2020-2025 / out of time Jul 2025-Nov 2026, research/naked_poc in nq-futures-stats-research).
+// Research finding: fill rates match a random walk at the same distance - POCs get revisited because they are close,
+// not because they pull price - and the first touch holds no better than the session midpoint does. Use them as
+// likely-to-be-visited reference levels, not as magnets or bounce levels.
+//
+// Data: TradingView footprint (request.footprint, Premium / Ultimate) when it exists; otherwise each bar's volume is
+// spread evenly over its range (the method the research uses), and the session label says "est.".
+// Continuous contracts (NQ1!) jump at the quarterly roll: POCs from before a roll are off by the roll gap unless the
+// chart's back-adjustment setting is on.
+//@version=6
+indicator("Session Volume Profile", shorttitle="Sess VP", overlay=true, max_boxes_count=100, max_lines_count=500, max_labels_count=500, max_polylines_count=100)
+
+// ============================================================================================ inputs
+var g_SESS = "========= Trading Sessions =========="
+showAsia   = input.bool(true, '', inline='asia', group=g_SESS)
+nmAsia     = input.string('Asia', '', inline='asia', group=g_SESS)
+colAsia    = input.color(color.rgb(255, 152, 0), '', inline='asia', group=g_SESS)
+showLondon = input.bool(true, '', inline='lon', group=g_SESS)
+nmLondon   = input.string('London', '', inline='lon', group=g_SESS)
+colLondon  = input.color(color.rgb(33, 150, 243), '', inline='lon', group=g_SESS)
+showNYAM   = input.bool(true, '', inline='nyam', group=g_SESS)
+nmNYAM     = input.string('NY AM', '', inline='nyam', group=g_SESS)
+colNYAM    = input.color(color.rgb(255, 0, 55), '', inline='nyam', group=g_SESS)
+showNYPM   = input.bool(true, '', inline='nypm', group=g_SESS)
+nmNYPM     = input.string('NY PM', '', inline='nypm', group=g_SESS)
+colNYPM    = input.color(color.rgb(156, 39, 176), '', inline='nypm', group=g_SESS)
+showBox    = input.bool(true, 'Session boxes', group=g_SESS)
+boxTransp  = input.int(94, 'Box transparency', minval=0, maxval=100, group=g_SESS)
+
+var g_PROF = "========= Profile =========="
+daysShow   = input.int(5, 'Days to show', minval=1, maxval=10, group=g_PROF, tooltip='Profiles of the last N trading days (a day starts with Asia at 19:00). Older profiles are removed.')
+rowsN      = input.int(40, 'Rows per session', minval=10, maxval=150, group=g_PROF)
+widthPct   = input.int(35, 'Profile width (% of session)', minval=5, maxval=100, group=g_PROF)
+fpTicks    = input.int(4, 'Row size for POC / VA (ticks)', minval=1, maxval=100, group=g_PROF, tooltip='The POC and value area are found at this resolution (4 ticks = 1 point on NQ, as in the research). The drawing is then grouped into the rows above.')
+vaPct      = input.int(70, 'Value area %', minval=1, maxval=100, group=g_PROF)
+vaTransp   = input.int(50, 'Value area transparency', minval=0, maxval=100, group=g_PROF)
+outTransp  = input.int(80, 'Outside value area transparency', minval=0, maxval=100, group=g_PROF)
+
+var g_LVL = "========= Levels =========="
+showPoc    = input.bool(true, 'POC', inline='poc', group=g_LVL)
+pocCol     = input.color(color.rgb(255, 235, 59), '', inline='poc', group=g_LVL)
+showVA     = input.bool(true, 'VAH / VAL', inline='va', group=g_LVL)
+vaCol      = input.color(color.rgb(0, 188, 212), '', inline='va', group=g_LVL)
+showStats  = input.bool(true, 'Session volume label', group=g_LVL)
+lblSizeIn  = input.string('Small', 'Label size', options=['Tiny', 'Small', 'Normal'], group=g_LVL)
+
+var g_NKD = "========= Naked POCs =========="
+showNaked  = input.bool(true, 'Naked POC lines', inline='nk', group=g_NKD)
+nakedCol   = input.color(color.rgb(255, 235, 59), '', inline='nk', group=g_NKD)
+nakedDays  = input.int(10, 'Track for (days)', minval=5, maxval=20, group=g_NKD, tooltip='A naked POC is dropped after this many trading days. The 5-day fill stats need at least 5.')
+nakedLbl   = input.bool(true, 'Labels', group=g_NKD)
+showFilled = input.bool(true, 'Keep revisited POC lines (shown days only)', group=g_NKD)
+
+var g_TBL = "========= Statistics Table =========="
+showTable  = input.bool(true, 'Show table', group=g_TBL)
+tblPos     = input.string('Top Right', 'Position', options=['Top Right', 'Middle Right', 'Bottom Right', 'Top Left', 'Middle Left', 'Bottom Left'], group=g_TBL)
+tblSize    = input.string('Small', 'Text size', options=['Tiny', 'Small', 'Normal'], group=g_TBL)
+maxList    = input.int(6, 'Naked POCs listed', minval=1, maxval=15, group=g_TBL)
+showChart  = input.bool(true, 'Fill rates on this chart', group=g_TBL)
+showRes    = input.bool(true, 'Research fill rates', group=g_TBL)
+
+// ============================================================================================ session engine
+TZ = "America/New_York"
+var string[] NAMES = array.from(nmAsia, nmLondon, nmNYAM, nmNYPM)
+sessOfMin(int m) => m >= 1140 or m < 120 ? 0 : m < 480 ? 1 : m < 720 ? 2 : m < 1020 ? 3 : -1
+sessCol(int i) => i == 0 ? colAsia : i == 1 ? colLondon : i == 2 ? colNYAM : colNYPM
+sessOn(int i) => i == 0 ? showAsia : i == 1 ? showLondon : i == 2 ? showNYAM : showNYPM
+lblSz = lblSizeIn == 'Tiny' ? size.tiny : lblSizeIn == 'Normal' ? size.normal : size.small
+
+bool tfOk = timeframe.isintraday and timeframe.in_seconds() <= 3600
+int mod = hour(time, TZ) * 60 + minute(time, TZ)
+int s = tfOk ? sessOfMin(mod) : -1
+bool bigGap = not na(time[1]) and time - time[1] > 3 * 3600000
+float fineSz = fpTicks * syminfo.mintick
+int HZ1 = 1      // next session
+int HZ2 = 4      // next trading day (4 sessions)
+int HZ3 = 20     // 5 trading days
+int trackSess = nakedDays * 4
+
+fp = request.footprint(fpTicks, vaPct)
+
+// volume at price of this bar: footprint rows, or the bar's volume spread evenly over its range
+addBar(map<int, float> mv) =>
+    bool est = na(fp)
+    if not est
+        for r in fp.rows()
+            int k = int(math.round(r.down_price() / fineSz))
+            mv.put(k, nz(mv.get(k)) + r.total_volume())
+    else if volume > 0
+        int k0 = int(math.floor(low / fineSz))
+        int k1 = int(math.floor(high / fineSz))
+        float per = volume / (k1 - k0 + 1)
+        for k = k0 to k1
+            mv.put(k, nz(mv.get(k)) + per)
+    est
+
+fmtV(float x) =>
+    float a = math.abs(x)
+    a >= 1000000 ? str.tostring(a / 1000000, "0.00") + "M" : a >= 1000 ? str.tostring(a / 1000, "0.0") + "k" : str.tostring(math.round(a))
+
+type Prof
+    int day
+    float poc
+    float vah
+    float val
+    float vol
+    polyline pAll
+    polyline pVa
+    box bx
+    line lPoc
+    line lVah
+    line lVal
+    label lb
+
+type NPoc
+    float p
+    int sid
+    int born
+    int day
+    int t
+    line ln
+    int h1 = -1
+    int h2 = -1
+    int h3 = -1
+
+// state
+var map<int, float> mV = map.new<int, float>()
+var int cur = -1
+var int sBar = na
+var int sTime = na
+var float sH = na
+var float sL = na
+var int nEst = 0
+var int nBars = 0
+var int dayN = 0
+var int sessCnt = 0
+var Prof[] kept = array.new<Prof>()
+var Prof live = na
+var NPoc[] naked = array.new<NPoc>()
+var NPoc[] filledArr = array.new<NPoc>()
+var int[] stN = array.new_int(12, 0)
+var int[] stHit = array.new_int(12, 0)
+
+delProf(Prof pr) =>
+    if not na(pr)
+        if not na(pr.pAll)
+            pr.pAll.delete()
+        if not na(pr.pVa)
+            pr.pVa.delete()
+        box.delete(pr.bx)
+        line.delete(pr.lPoc)
+        line.delete(pr.lVah)
+        line.delete(pr.lVal)
+        label.delete(pr.lb)
+
+bump(int[] a, int i) =>
+    a.set(i, a.get(i) + 1)
+
+// histogram outline of rows i0..i1 as one closed polyline
+profPoly(float[] rv, float maxR, int W, int x1, float top, float gap, int i0, int i1, color c) =>
+    chart.point[] pts = array.new<chart.point>()
+    pts.push(chart.point.from_index(x1, top - i0 * gap))
+    for i = i0 to i1
+        int w = int(math.round(rv.get(i) / maxR * W))
+        float t_ = top - i * gap
+        pts.push(chart.point.from_index(x1 + w, t_))
+        pts.push(chart.point.from_index(x1 + w, t_ - gap))
+    pts.push(chart.point.from_index(x1, top - (i1 + 1) * gap))
+    polyline.new(pts, closed=true, line_color=c, fill_color=c)
+
+// POC / value area of one session (at fpTicks resolution) and, if draw, its profile
+drawProfile(map<int, float> mv, float pH, float pL, int x1, int x2, int sid, bool est, bool live_, bool draw) =>
+    Prof pr = Prof.new(dayN, na, na, na, 0.0)
+    if mv.size() > 0
+        int kMin = na
+        int kMax = na
+        for k in mv.keys()
+            kMin := na(kMin) ? k : math.min(kMin, k)
+            kMax := na(kMax) ? k : math.max(kMax, k)
+        int n = kMax - kMin + 1
+        float[] fv = array.new_float(n, 0)
+        float tot = 0.0
+        for k in mv.keys()
+            float v = nz(mv.get(k))
+            fv.set(k - kMin, fv.get(k - kMin) + v)
+            tot += v
+        int pi = 0
+        float mx = 0.0
+        for i = 0 to n - 1
+            if fv.get(i) > mx
+                mx := fv.get(i)
+                pi := i
+        int a = pi
+        int b = pi
+        float acc = fv.get(pi)
+        while acc < tot * vaPct / 100 and (a > 0 or b < n - 1)
+            float up = b < n - 1 ? fv.get(b + 1) : -1.0
+            float dn = a > 0 ? fv.get(a - 1) : -1.0
+            if up >= dn
+                b += 1
+                acc += up
+            else
+                a -= 1
+                acc += dn
+        pr.poc := (kMin + pi + 0.5) * fineSz
+        pr.vah := (kMin + b + 1) * fineSz
+        pr.val := (kMin + a) * fineSz
+        pr.vol := tot
+        if draw and tot > 0
+            float top = math.max(pH, (kMax + 1) * fineSz)
+            float bot = math.min(pL, kMin * fineSz)
+            float gap = (top - bot) / rowsN
+            float[] rv = array.new_float(rowsN, 0)
+            for i = 0 to n - 1
+                float c = (kMin + i + 0.5) * fineSz
+                int r = math.min(math.max(int(math.floor((top - c) / gap)), 0), rowsN - 1)
+                rv.set(r, rv.get(r) + fv.get(i))
+            float maxR = rv.max()
+            int W = math.max(int(math.round((x2 - x1) * widthPct / 100)), 1)
+            color sc = sessCol(sid)
+            if showBox
+                pr.bx := box.new(x1, pH, x2, pL, bgcolor=color.new(sc, boxTransp), border_color=color.new(sc, 60), border_style=line.style_dotted)
+            pr.pAll := profPoly(rv, maxR, W, x1, top, gap, 0, rowsN - 1, color.new(sc, outTransp))
+            int i0 = -1
+            int i1 = -1
+            for i = 0 to rowsN - 1
+                float m = top - (i + 0.5) * gap
+                if m <= pr.vah and m >= pr.val
+                    i0 := i0 == -1 ? i : i0
+                    i1 := i
+            if i0 != -1
+                pr.pVa := profPoly(rv, maxR, W, x1, top, gap, i0, i1, color.new(sc, vaTransp))
+            if showPoc
+                pr.lPoc := line.new(x1, pr.poc, x2, pr.poc, color=pocCol, width=2)
+            if showVA
+                pr.lVah := line.new(x1, pr.vah, x2, pr.vah, color=vaCol, style=line.style_dotted)
+                pr.lVal := line.new(x1, pr.val, x2, pr.val, color=vaCol, style=line.style_dotted)
+            if showStats
+                string txt = array.get(NAMES, sid) + (live_ ? " (live)" : "") + " · vol " + fmtV(tot) + " · POC " + str.tostring(pr.poc, format.mintick) + (est ? " · est." : "")
+                pr.lb := label.new(x1, pH, txt, style=label.style_label_lower_left, color=color.new(color.black, 100), textcolor=sc, size=lblSz, textalign=text.align_left, text_font_family=font.family_monospace)
+    pr
+
+// ============================================================================================ main (confirmed bars only, so realtime ticks don't duplicate drawings)
+if barstate.isconfirmed
+    // 1) a session ends: draw it, start tracking its POC
+    if cur != -1 and (s != cur or bigGap)
+        if nBars > 0
+            Prof pr = drawProfile(mV, sH, sL, sBar, bar_index - 1, cur, nEst > 0, false, sessOn(cur))
+            if sessOn(cur)
+                kept.push(pr)
+            if not na(pr.poc)
+                NPoc np = NPoc.new(pr.poc, cur, sessCnt, dayN, sTime, na)
+                if showNaked and sessOn(cur)
+                    np.ln := line.new(bar_index - 1, pr.poc, bar_index, pr.poc, color=nakedCol, style=line.style_dashed, extend=extend.right)
+                naked.push(np)
+        cur := -1
+
+    // 2) a session starts (a new trading day starts with Asia)
+    if s != -1 and cur == -1
+        sessCnt += 1
+        if s == 0
+            dayN += 1
+            while kept.size() > 0 and kept.first().day <= dayN - daysShow
+                delProf(kept.shift())
+            if filledArr.size() > 0
+                for i = filledArr.size() - 1 to 0
+                    NPoc f = filledArr.get(i)
+                    if f.day <= dayN - daysShow
+                        line.delete(f.ln)
+                        filledArr.remove(i)
+        cur := s
+        sBar := bar_index
+        sTime := time
+        sH := high
+        sL := low
+        mV.clear()
+        nEst := 0
+        nBars := 0
+
+    // 3) add this bar to the session
+    if cur != -1
+        sH := math.max(sH, high)
+        sL := math.min(sL, low)
+        bool e = addBar(mV)
+        nEst += e ? 1 : 0
+        nBars += 1
+
+    // 4) naked POCs: touched -> filled; past a horizon untouched -> a miss for that horizon
+    if naked.size() > 0
+        for i = naked.size() - 1 to 0
+            NPoc np = naked.get(i)
+            int age = sessCnt - np.born
+            int base = np.sid * 3
+            if low <= np.p and high >= np.p
+                if np.h1 == -1
+                    bump(stN, base)
+                    bump(stHit, base)
+                if np.h2 == -1
+                    bump(stN, base + 1)
+                    bump(stHit, base + 1)
+                if np.h3 == -1
+                    bump(stN, base + 2)
+                    bump(stHit, base + 2)
+                naked.remove(i)
+                if not na(np.ln)
+                    if showFilled and np.day > dayN - daysShow
+                        np.ln.set_extend(extend.none)
+                        np.ln.set_x2(bar_index)
+                        np.ln.set_color(color.new(nakedCol, 55))
+                        np.ln.set_style(line.style_dotted)
+                        filledArr.push(np)
+                    else
+                        np.ln.delete()
+            else
+                if age > HZ1 and np.h1 == -1
+                    np.h1 := 0
+                    bump(stN, base)
+                if age > HZ2 and np.h2 == -1
+                    np.h2 := 0
+                    bump(stN, base + 1)
+                if age > HZ3 and np.h3 == -1
+                    np.h3 := 0
+                    bump(stN, base + 2)
+                if age > math.max(trackSess, HZ3)
+                    line.delete(np.ln)
+                    naked.remove(i)
+
+// 5) the live session, redrawn on the last bar
+if barstate.islast
+    delProf(live)
+    live := na
+    if cur != -1 and sessOn(cur)
+        map<int, float> lv = mV.copy()
+        float lh = sH
+        float ll = sL
+        int x2 = barstate.isconfirmed ? bar_index : bar_index - 1
+        bool e = false
+        if not barstate.isconfirmed and s == cur and not bigGap
+            e := addBar(lv)
+            lh := math.max(sH, high)
+            ll := math.min(sL, low)
+            x2 := bar_index
+        live := drawProfile(lv, lh, ll, sBar, x2, cur, nEst > 0 or e, true, true)
+
+// naked POC labels at the right edge
+var label[] nkLbl = array.new_label()
+if barstate.islast
+    for l in nkLbl
+        l.delete()
+    nkLbl.clear()
+    if showNaked and nakedLbl
+        for np in naked
+            if sessOn(np.sid) and sessCnt - np.born <= trackSess
+                nkLbl.push(label.new(bar_index + 3, np.p, array.get(NAMES, np.sid) + " POC " + str.format_time(np.t, "MM/dd", TZ), style=label.style_label_left, color=color.new(color.black, 100), textcolor=nakedCol, size=lblSz, text_font_family=font.family_monospace))
+
+// ============================================================================================ table
+// research (research/naked_poc): share of POCs hit, by distance from the next session's open (% of price)
+// dev 2020-01 -> 2025-07 / out of time 2025-07 -> 2026-11
+var string[] D_LBL = array.from("< 0.1%", "0.1-0.25%", "0.25-0.5%", "0.5-1%", "> 1%")
+var string[] R_NS  = array.from("92 / 93", "67 / 76", "46 / 45", "25 / 27", "11 / 14")
+var string[] R_ND  = array.from("97 / 96", "85 / 89", "74 / 73", "59 / 57", "47 / 48")
+var string[] R_5D  = array.from("99 / 98", "93 / 95", "89 / 90", "81 / 80", "72 / 78")
+var string[] R_RW  = array.from("91", "67", "46", "25", "12")
+var int[] R_NS_DEV = array.from(92, 67, 46, 25, 11)
+var int[] R_ND_DEV = array.from(97, 85, 74, 59, 47)
+bucket(float pct) => pct < 0.1 ? 0 : pct < 0.25 ? 1 : pct < 0.5 ? 2 : pct < 1.0 ? 3 : 4
+
+tPos = tblPos == 'Top Right' ? position.top_right : tblPos == 'Middle Right' ? position.middle_right : tblPos == 'Bottom Right' ? position.bottom_right : tblPos == 'Top Left' ? position.top_left : tblPos == 'Middle Left' ? position.middle_left : position.bottom_left
+tSz = tblSize == 'Tiny' ? size.tiny : tblSize == 'Normal' ? size.normal : size.small
+HDR_BG = color.rgb(64, 64, 64)
+SUB_BG = color.rgb(96, 96, 96)
+CELL_BG = color.white
+CELL_TX = color.rgb(32, 32, 32)
+
+cellTx(table t, int c, int r, string txt, color bg, color tx, string tip) =>
+    table.cell(t, c, r, txt, bgcolor=bg, text_color=tx, text_size=tSz, text_font_family=font.family_monospace, tooltip=tip)
+hdr(table t, int r, string txt) =>
+    cellTx(t, 0, r, txt, HDR_BG, color.white, "")
+    table.merge_cells(t, 0, r, 4, r)
+pctTx(int hit, int n) => n > 0 ? str.tostring(hit / n * 100, "0") + "%" : "-"
+
+var table T = na
+if barstate.islast and showTable
+    table.delete(T)
+    T := table.new(tPos, 5, 40, border_width=1, border_color=color.rgb(64, 64, 64), bgcolor=CELL_BG)
+    int r = 0
+    if not tfOk
+        hdr(T, r, "━━━ SESSION VOLUME PROFILE ━━━")
+        r += 1
+        cellTx(T, 0, r, "Use an intraday chart of 1 hour or less", CELL_BG, CELL_TX, "")
+        table.merge_cells(T, 0, r, 4, r)
+    else
+        // nearest naked POCs
+        hdr(T, r, "━━━ NAKED POCs ━━━")
+        r += 1
+        string tipList = "Odds = research share of POCs at this distance (% of price) hit during the next session · by the end of the next day, 2020-2025. They come from a fresh POC measured from the next session's open; older POCs fill a little less often (still naked after a day: about 24% are hit on day 2, 20% on day 3, then ~10% a day)."
+        cellTx(T, 0, r, "POC", SUB_BG, color.white, "")
+        cellTx(T, 1, r, "Price", SUB_BG, color.white, "")
+        cellTx(T, 2, r, "Away", SUB_BG, color.white, "")
+        cellTx(T, 3, r, "Age", SUB_BG, color.white, "")
+        cellTx(T, 4, r, "Odds*", SUB_BG, color.white, tipList)
+        r += 1
+        float[] dist = array.new_float()
+        NPoc[] cand = array.new<NPoc>()
+        for np in naked
+            if sessOn(np.sid) and sessCnt - np.born <= trackSess
+                cand.push(np)
+                dist.push(math.abs(np.p - close))
+        int shown = 0
+        if cand.size() > 0
+            int[] ord = dist.sort_indices()
+            for j = 0 to ord.size() - 1
+                if shown < maxList
+                    NPoc np = cand.get(ord.get(j))
+                    float away = np.p - close
+                    float awayPct = math.abs(away) / close * 100
+                    int bk = bucket(awayPct)
+                    int age = sessCnt - np.born
+                    string ageTx = age < 4 ? str.tostring(age) + " sess" : str.tostring(age / 4.0, "0.#") + " d"
+                    cellTx(T, 0, r, array.get(NAMES, np.sid) + " " + str.format_time(np.t, "MM/dd", TZ), CELL_BG, sessCol(np.sid), "")
+                    cellTx(T, 1, r, str.tostring(np.p, format.mintick), CELL_BG, CELL_TX, "")
+                    cellTx(T, 2, r, (away > 0 ? "+" : "") + str.tostring(away, "0.0") + " (" + str.tostring(awayPct, "0.00") + "%)", CELL_BG, away > 0 ? color.teal : color.red, "")
+                    cellTx(T, 3, r, ageTx, CELL_BG, CELL_TX, "")
+                    cellTx(T, 4, r, str.tostring(R_NS_DEV.get(bk)) + "% · " + str.tostring(R_ND_DEV.get(bk)) + "%", CELL_BG, CELL_TX, tipList)
+                    r += 1
+                    shown += 1
+        if shown == 0
+            cellTx(T, 0, r, "No naked POCs", CELL_BG, CELL_TX, "")
+            table.merge_cells(T, 0, r, 4, r)
+            r += 1
+        // fill rates measured on this chart's history
+        if showChart
+            hdr(T, r, "━━━ FILL RATE · THIS CHART ━━━")
+            r += 1
+            string tipC = "Share of session POCs traded again within the next session / the next 4 sessions / 20 sessions, counted on the bars loaded on this chart. n = POCs old enough to count for the next-session column."
+            cellTx(T, 0, r, "POC from", SUB_BG, color.white, tipC)
+            cellTx(T, 1, r, "Next sess", SUB_BG, color.white, tipC)
+            cellTx(T, 2, r, "Next day", SUB_BG, color.white, tipC)
+            cellTx(T, 3, r, "5 days", SUB_BG, color.white, tipC)
+            cellTx(T, 4, r, "n", SUB_BG, color.white, tipC)
+            r += 1
+            for i = 0 to 3
+                int b = i * 3
+                cellTx(T, 0, r, array.get(NAMES, i), CELL_BG, sessCol(i), tipC)
+                cellTx(T, 1, r, pctTx(stHit.get(b), stN.get(b)), CELL_BG, CELL_TX, tipC)
+                cellTx(T, 2, r, pctTx(stHit.get(b + 1), stN.get(b + 1)), CELL_BG, CELL_TX, tipC)
+                cellTx(T, 3, r, pctTx(stHit.get(b + 2), stN.get(b + 2)), CELL_BG, CELL_TX, tipC)
+                cellTx(T, 4, r, str.tostring(stN.get(b)), CELL_BG, CELL_TX, tipC)
+                r += 1
+        // research
+        if showRes
+            hdr(T, r, "━━━ RESEARCH · 2020-25 / OOT ━━━")
+            r += 1
+            string tipR = "NQ 1m, back-adjusted. Share of session POCs hit, by the POC's distance from the next session's open (% of price). Each cell: 2020-01 to 2025-07 / out of time 2025-07 to 2026-11. RW = what a random walk gives at the same distance (next session)."
+            cellTx(T, 0, r, "Distance", SUB_BG, color.white, tipR)
+            cellTx(T, 1, r, "Next sess", SUB_BG, color.white, tipR)
+            cellTx(T, 2, r, "Next day", SUB_BG, color.white, tipR)
+            cellTx(T, 3, r, "5 days", SUB_BG, color.white, tipR)
+            cellTx(T, 4, r, "RW", SUB_BG, color.white, tipR)
+            r += 1
+            for i = 0 to 4
+                cellTx(T, 0, r, D_LBL.get(i), CELL_BG, CELL_TX, tipR)
+                cellTx(T, 1, r, R_NS.get(i), CELL_BG, CELL_TX, tipR)
+                cellTx(T, 2, r, R_ND.get(i), CELL_BG, CELL_TX, tipR)
+                cellTx(T, 3, r, R_5D.get(i), CELL_BG, CELL_TX, tipR)
+                cellTx(T, 4, r, R_RW.get(i), CELL_BG, color.gray, tipR)
+                r += 1
+            cellTx(T, 0, r, "Hit rates = random walk: POCs get revisited\nbecause they're close, not because they pull.\nFirst touch holds 56% vs 56% for the session\nmid: no bounce edge.", color.yellow, CELL_TX, "First touch: price moved 0.1% of price back to the side it came from before moving 0.1% through. POC 55.8% (2020-25) / 55.8% (OOT), session midpoint 56.2% / 57.3%.")
+            table.merge_cells(T, 0, r, 4, r)
+            r += 1
