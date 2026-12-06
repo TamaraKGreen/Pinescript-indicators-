@@ -6,7 +6,7 @@ indicator("Options Skew Smile", shorttitle = "Skew Smile", overlay = true, max_l
 
 // Implied-volatility smile for one expiry of the chart's underlying, built live from OPRA option prices.
 // - Strikes: out-of-the-money puts below the forward, out-of-the-money calls above it, spread evenly over a range
-//   around the prior close and rounded to the strike grid.
+//   around the latest price and rounded to the strike grid.
 // - Forward: put-call parity on the at-the-money call and put; if that disagrees with spot x e^((r - q)T) by more than
 //   the set gap, the estimate is used instead (the table says which).
 // - Each option's last daily price is turned into implied volatility with Black-76 on that forward (bisection).
@@ -132,7 +132,7 @@ f_opt(string sym) =>
 // ===================================================================================================================
 // Build on the last bar
 // ===================================================================================================================
-spotPrev = request.security(syminfo.tickerid, "D", close[1], lookahead = barmerge.lookahead_on)
+// spot = the chart's latest price (on a weekend or holiday this is the last trade, matching the options' last prices)
 bandLo = ta.lowest(low, band_len)
 bandHi = ta.highest(high, band_len)
 refVol = ref_in == "None" ? na : request.security(refSymbol, "D", close, ignore_invalid_symbol = true)
@@ -180,7 +180,7 @@ if barstate.islast
     if timeframe.isweekly or timeframe.ismonthly
         f_cell(0, "Skew Smile", "use a daily or intraday chart", c_txt)
     else
-        S = spotPrev
+        S = close
         r = r_in / 100
         q = q_in / 100
         kAtm = math.round(S / step) * step
