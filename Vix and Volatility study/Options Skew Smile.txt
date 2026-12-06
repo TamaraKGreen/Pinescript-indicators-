@@ -2,7 +2,7 @@
 // © notprofessorgreen
 
 //@version=6
-indicator("Options Skew Smile", shorttitle = "Skew Smile", overlay = false, max_lines_count = 200, max_labels_count = 200)
+indicator("Options Skew Smile", shorttitle = "Skew Smile", overlay = false, max_lines_count = 400, max_labels_count = 200, max_polylines_count = 10)
 
 // Implied-volatility smile for one expiry of the chart's underlying, built live from OPRA option prices.
 // - Strikes: out-of-the-money puts below the forward, out-of-the-money calls above it, spread evenly over a range
@@ -42,10 +42,11 @@ ref_in    = input.string("Auto (VXN for QQQ / NDX, VIX otherwise)", "Reference v
 ref_sym   = input.symbol("CBOE:VIX", "Custom reference vol", group = g_DIS)
 spacing   = input.int(4, "Bars between strikes", minval = 1, maxval = 20, group = g_DIS)
 gap_bars  = input.int(8, "Gap from the last bar", minval = 0, maxval = 100, group = g_DIS)
-c_put     = input.color(#e76624, "Puts", group = g_DIS)
-c_call    = input.color(#338ced, "Calls", group = g_DIS)
+c_put     = input.color(#ff5252, "Put wing", group = g_DIS)
+c_mid     = input.color(#ffb300, "At the money", group = g_DIS)
+c_call    = input.color(#4caf50, "Call wing", group = g_DIS)
 c_ref     = input.color(#9c9c9c, "Reference vol", group = g_DIS)
-theme     = input.string("Light", "Theme", options = ["Light", "Dark"], group = g_DIS)
+smooth    = input.int(5, "Curve smoothing (segments between strikes)", minval = 1, maxval = 8, group = g_DIS)
 tab_pos   = input.string("Top Right", "Table position", options = ["Top Right", "Top Left", "Bottom Right", "Bottom Left"], group = g_DIS)
 tab_size  = input.string("Small", "Table text size", options = ["Tiny", "Small", "Normal"], group = g_DIS)
 
@@ -131,40 +132,73 @@ f_opt(string sym) =>
 // ===================================================================================================================
 spotPrev = request.security(syminfo.tickerid, "D", close[1], lookahead = barmerge.lookahead_on)
 refVol = ref_in == "None" ? na : request.security(refSymbol, "D", close, ignore_invalid_symbol = true)
+refName = ref_in == "Custom" ? str.replace_all(str.replace_all(ref_sym, "CBOE:", ""), "TVC:", "") : str.replace(refSymbol, "CBOE:", "")
 
-light  = theme == "Light"
-c_bg   = light ? #ffffff : #1e222d
-c_head = light ? #f2f2f2 : #2a2e39
-c_txt  = light ? #000000 : #ffffff
-c_dim  = light ? #666666 : #9c9c9c
-c_brd  = light ? #d6d6d6 : #434651
-MONO   = font.family_monospace
+c_txt = chart.fg_color
+c_dim = color.new(chart.fg_color, 45)
+c_brd = color.new(chart.fg_color, 80)
+MONO  = font.family_monospace
 tsz = tab_size == "Tiny" ? size.tiny : tab_size == "Normal" ? size.normal : size.small
 var table tbl = table.new(tab_pos == "Top Left" ? position.top_left : tab_pos == "Bottom Right" ? position.bottom_right :
-     tab_pos == "Bottom Left" ? position.bottom_left : position.top_right, 2, 12, bgcolor = c_bg, border_color = c_brd,
+     tab_pos == "Bottom Left" ? position.bottom_left : position.top_right, 2, 10, bgcolor = chart.bg_color, border_color = c_brd,
      border_width = 1, frame_color = c_brd, frame_width = 1)
 
-f_cell(int r, string a, string b, color bcol) =>
-    table.cell(tbl, 0, r, a, text_color = c_txt, bgcolor = c_bg, text_size = tsz, text_font_family = MONO, text_halign = text.align_left)
-    table.cell(tbl, 1, r, b, text_color = bcol == c_bg ? c_txt : color.white, bgcolor = bcol, text_size = tsz, text_font_family = MONO)
+f_cell(int r, string a, string b, color bcol, string sz = "") =>
+    s = sz == "tiny" ? size.tiny : tsz
+    table.cell(tbl, 0, r, a, text_color = c_dim, bgcolor = chart.bg_color, text_size = s, text_halign = text.align_left)
+    table.cell(tbl, 1, r, b, text_color = bcol, bgcolor = chart.bg_color, text_size = s, text_font_family = MONO)
+
+// colour along the curve: put wing -> ATM -> call wing, by position relative to the forward (0 = left end, 1 = ATM, 2 = right end)
+f_col(float u) =>
+    u <= 1 ? color.from_gradient(u, 0, 1, c_put, c_mid) : color.from_gradient(u, 1, 2, c_mid, c_call)
+
+// Catmull-Rom point between strikes i and i + 1
+f_cr(float p0, float p1, float p2, float p3, float t) =>
+    0.5 * (2 * p1 + (-p0 + p2) * t + (2 * p0 - 5 * p1 + 4 * p2 - p3) * t * t + (-p0 + 3 * p1 - 3 * p2 + p3) * t * t * t)
+
+// x position of a strike (bar index), proportional to the strike
+f_xp(int x0, float kMin, float kMax, int xw, float k) =>
+    x0 + int(math.round((k - kMin) / (kMax - kMin) * xw))
+
+// 0 at the left end, 1 at the forward, 2 at the right end (for the colour gradient)
+f_up(float F, float kMin, float kMax, float k) =>
+    k <= F ? (F - kMin > 0 ? (k - kMin) / (F - kMin) : 1.0) : 1 + (kMax - F > 0 ? (k - F) / (kMax - F) : 1.0)
+
+f_dates(int t0) =>
+    // the computed expiry, then the day before it (holiday Fridays), then one week later
+    array.from(t0, t0 - 86400000, t0 + 7 * 86400000)
 
 if barstate.islast
     if timeframe.isweekly or timeframe.ismonthly
-        f_cell(0, "Skew Smile", "use a daily or intraday chart", c_bg)
+        f_cell(0, "Skew Smile", "use a daily or intraday chart", c_txt)
     else
         S = spotPrev
-        expT = exp_over != "" ? na : f_expiry(timenow)
-        yymmdd = exp_over != "" ? exp_over : str.format_time(expT, "yyMMdd", "America/New_York")
-        // expiry at 16:00 New York on that date
+        r = r_in / 100
+        q = q_in / 100
+        kAtm = math.round(S / step) * step
+        // pick the expiry: override, else the first candidate date with an at-the-money call and put that traded
+        string yymmdd = exp_over
+        float cAtm = na
+        float pAtm = na
+        if exp_over != ""
+            cAtm := f_opt(f_sym(yymmdd, true, kAtm))
+            pAtm := f_opt(f_sym(yymmdd, false, kAtm))
+        else
+            cands = f_dates(f_expiry(timenow))
+            for i = 0 to array.size(cands) - 1
+                y = str.format_time(array.get(cands, i), "yyMMdd", "America/New_York")
+                c0 = f_opt(f_sym(y, true, kAtm))
+                p0 = f_opt(f_sym(y, false, kAtm))
+                if not na(c0) and not na(p0)
+                    yymmdd := y
+                    cAtm := c0
+                    pAtm := p0
+                    break
+                if i == 0
+                    yymmdd := y
         expTime = timestamp("America/New_York", 2000 + int(str.tonumber(str.substring(yymmdd, 0, 2))), int(str.tonumber(str.substring(yymmdd, 2, 4))),
              int(str.tonumber(str.substring(yymmdd, 4, 6))), 16, 0)
         T = math.max(expTime - timenow, 3600000) / (365.0 * 86400000)
-        r = r_in / 100
-        q = q_in / 100
-        // forward from put-call parity at the strike nearest spot
-        kAtm = math.round(S / step) * step
-        cAtm = f_opt(f_sym(yymmdd, true, kAtm))
-        pAtm = f_opt(f_sym(yymmdd, false, kAtm))
         fEst = S * math.exp((r - q) * T)
         fPar = na(cAtm) or na(pAtm) ? na : kAtm + math.exp(r * T) * (cAtm - pAtm)
         useParity = not na(fPar) and math.abs(fPar / fEst - 1) * 100 <= gap_max
@@ -172,11 +206,11 @@ if barstate.islast
         ivAtmC = f_iv(cAtm, F, kAtm, T, r, true)
         ivAtmP = f_iv(pAtm, F, kAtm, T, r, false)
         atmIV = na(ivAtmC) ? ivAtmP : na(ivAtmP) ? ivAtmC : 0.5 * (ivAtmC + ivAtmP)
-        // strikes: n_side below and n_side above, OTM side of the forward
+        // strikes: OTM puts below the forward, OTM calls above
         array<float> ks = array.new<float>()
         array<float> ivs = array.new<float>()
         array<bool>  isC = array.new<bool>()
-        int skipped = 0
+        int tried = 0
         lowK = S * (1 - rng_dn / 100)
         highK = S * (1 + rng_up / 100)
         for i = 0 to 2 * n_side - 1
@@ -184,15 +218,12 @@ if barstate.islast
             k = math.round(raw / step) * step
             if array.size(ks) == 0 or k > array.get(ks, array.size(ks) - 1)
                 call = k >= F
-                px = f_opt(f_sym(yymmdd, call, k))
-                iv = f_iv(px, F, k, T, r, call)
-                if na(iv)
-                    skipped += 1
-                else
+                tried += 1
+                iv = f_iv(f_opt(f_sym(yymmdd, call, k)), F, k, T, r, call)
+                if not na(iv)
                     array.push(ks, k)
-                    array.push(ivs, iv)
+                    array.push(ivs, iv * 100)
                     array.push(isC, call)
-        // skew points
         kPut = math.round(F * (1 - put_pt / 100) / step) * step
         kCall = math.round(F * (1 + call_pt / 100) / step) * step
         ivPut = f_iv(f_opt(f_sym(yymmdd, false, kPut)), F, kPut, T, r, false)
@@ -200,49 +231,101 @@ if barstate.islast
         putSkew = (ivPut - atmIV) * 100
         callSkew = (ivCall - atmIV) * 100
 
-        // ---- draw the smile (x = bars to the right of the last bar, y = IV %) ----
+        // ---- draw ----
         while array.size(line.all) > 0
             line.delete(array.get(line.all, 0))
         while array.size(label.all) > 0
             label.delete(array.get(label.all, 0))
+        while array.size(polyline.all) > 0
+            polyline.delete(array.get(polyline.all, 0))
         n = array.size(ks)
-        if n >= 2
+        if n >= 3
             x0 = bar_index + gap_bars
+            kMin = array.get(ks, 0)
+            kMax = array.get(ks, n - 1)
+            // x is proportional to the strike
+            xw = (n - 1) * spacing
+            yMax = array.max(ivs)
+            yMin = math.min(array.min(ivs), na(atmIV) ? array.min(ivs) : atmIV * 100)
+            base = yMin - 0.25 * (yMax - yMin)
+            xF = f_xp(x0, kMin, kMax, xw, F)
+            // u: 0 at the left end, 1 at the forward, 2 at the right end
+            array<chart.point> putPts = array.new<chart.point>()
+            array<chart.point> callPts = array.new<chart.point>()
+            for i = 0 to n - 2
+                y0 = array.get(ivs, math.max(i - 1, 0))
+                y1 = array.get(ivs, i)
+                y2 = array.get(ivs, i + 1)
+                y3 = array.get(ivs, math.min(i + 2, n - 1))
+                k1 = array.get(ks, i)
+                k2 = array.get(ks, i + 1)
+                for s = 0 to smooth - 1
+                    ta0 = float(s) / smooth
+                    ta1 = float(s + 1) / smooth
+                    ka = k1 + (k2 - k1) * ta0
+                    kb = k1 + (k2 - k1) * ta1
+                    ya = f_cr(y0, y1, y2, y3, ta0)
+                    yb = f_cr(y0, y1, y2, y3, ta1)
+                    line.new(f_xp(x0, kMin, kMax, xw, ka), ya, f_xp(x0, kMin, kMax, xw, kb), yb, color = f_col(f_up(F, kMin, kMax, 0.5 * (ka + kb))), width = 3)
+                    pt = chart.point.from_index(f_xp(x0, kMin, kMax, xw, ka), ya)
+                    if ka <= F
+                        array.push(putPts, pt)
+                    if ka >= F
+                        array.push(callPts, pt)
+            array.push(callPts, chart.point.from_index(f_xp(x0, kMin, kMax, xw, kMax), array.get(ivs, n - 1)))
+            // shaded areas under each wing, meeting at the forward
+            yF = na(atmIV) ? base : atmIV * 100
+            array.push(putPts, chart.point.from_index(xF, yF))
+            array.push(putPts, chart.point.from_index(xF, base))
+            array.push(putPts, chart.point.from_index(x0, base))
+            array.unshift(callPts, chart.point.from_index(xF, yF))
+            array.push(callPts, chart.point.from_index(f_xp(x0, kMin, kMax, xw, kMax), base))
+            array.push(callPts, chart.point.from_index(xF, base))
+            polyline.new(putPts, closed = true, line_color = color.new(c_put, 100), fill_color = color.new(c_put, 88))
+            polyline.new(callPts, closed = true, line_color = color.new(c_call, 100), fill_color = color.new(c_call, 88))
+            // strike dots, labels and the strike axis
             for i = 0 to n - 1
-                x = x0 + i * spacing
-                y = array.get(ivs, i) * 100
-                col = array.get(isC, i) ? c_call : c_put
+                k = array.get(ks, i)
+                y = array.get(ivs, i)
+                col = f_col(f_up(F, kMin, kMax, k))
+                x = f_xp(x0, kMin, kMax, xw, k)
                 label.new(x, y, "", style = label.style_circle, color = col, size = size.tiny)
-                if i > 0
-                    line.new(x - spacing, array.get(ivs, i - 1) * 100, x, y, color = col, width = 2)
+                tag = f_kstr(k) + (array.get(isC, i) ? "C " : "P ") + str.tostring(y, "0.0") + "%"
+                tag := str.replace(tag, ".0C", "C")
+                tag := str.replace(tag, ".0P", "P")
+                if i == 0 or i == n - 1
+                    label.new(x, y, tag, style = label.style_label_down, color = color.new(col, 70), textcolor = col, size = size.small)
+                else if i % 3 == 0
+                    label.new(x, y, tag, style = label.style_label_lower_left, color = color.new(col, 100), textcolor = col, size = size.small)
                 if i % 3 == 0 or i == n - 1
-                    label.new(x, y, f_kstr(array.get(ks, i)) + "\n" + str.tostring(y, "0.0") + "%", style = label.style_label_down,
-                         color = color.new(col, 100), textcolor = col, size = size.tiny)
-            // ATM marker at the forward (interpolated x)
+                    label.new(x, base, str.replace(f_kstr(k), ".0", ""), style = label.style_label_up, color = color.new(c_dim, 100),
+                         textcolor = c_dim, size = size.small)
+            // ATM marker and drop line
             if not na(atmIV)
-                pos = 0.0
-                for i = 0 to n - 2
-                    if array.get(ks, i) <= F and array.get(ks, i + 1) > F
-                        pos := i + (F - array.get(ks, i)) / (array.get(ks, i + 1) - array.get(ks, i))
-                xa = x0 + int(math.round(pos * spacing))
-                label.new(xa, atmIV * 100, "ATM " + str.tostring(atmIV * 100, "0.0") + "%", style = label.style_label_up,
-                     color = color.new(c_txt, 100), textcolor = c_txt, size = size.small)
+                label.new(xF, atmIV * 100, "", style = label.style_circle, color = c_mid, size = size.small)
+                label.new(xF, atmIV * 100, "ATM " + str.tostring(atmIV * 100, "0.0") + "%", style = label.style_label_lower_left,
+                     color = color.new(c_mid, 75), textcolor = c_mid, size = size.small)
+                line.new(xF, atmIV * 100, xF, base, color = color.new(c_mid, 40), style = line.style_dotted)
+            // reference vol
             if not na(refVol)
-                line.new(x0, refVol, x0 + (n - 1) * spacing, refVol, color = c_ref, style = line.style_dashed)
-                label.new(x0 + (n - 1) * spacing, refVol, (ref_in == "Custom" ? ref_sym : refSymbol) + " " + str.tostring(refVol, "0.0"),
-                     style = label.style_label_left, color = color.new(c_ref, 100), textcolor = c_ref, size = size.tiny)
+                line.new(x0, refVol, x0 + xw + 2, refVol, color = color.new(c_ref, 30), style = line.style_dotted)
+                label.new(x0 + xw + 2, refVol, refName + " " + str.tostring(refVol, "0.00"), style = label.style_label_left,
+                     color = color.new(c_ref, 70), textcolor = chart.fg_color, size = size.small)
+            // title
+            label.new(x0 + int(xw / 2), yMax + 0.08 * (yMax - yMin), "Skew Smile · " + root + " options", style = label.style_label_down,
+                 color = color.new(chart.fg_color, 85), textcolor = chart.fg_color, size = size.small)
 
         // ---- table ----
-        f_cell(0, "SKEW SMILE · " + root, n >= 2 ? "OPRA" : "no fresh option prices found", n >= 2 ? c_bg : #f23645)
-        f_cell(1, "Expiry", yymmdd + " · " + str.tostring(T * 365, "0") + " days", c_bg)
-        f_cell(2, "Spot (prior close)", str.tostring(S, "0.00"), c_bg)
-        f_cell(3, "Forward", str.tostring(F, "0.00") + (useParity ? " (put-call parity)" : " (estimate: parity missing or off)"), c_bg)
-        f_cell(4, "ATM IV @ " + f_kstr(kAtm), na(atmIV) ? "—" : str.tostring(atmIV * 100, "0.0") + "%", c_bg)
-        f_cell(5, "Put skew (" + f_kstr(kPut) + ", -" + str.tostring(put_pt, "0.#") + "%)", na(putSkew) ? "—" :
-             str.tostring(ivPut * 100, "0.0") + "% · " + str.tostring(putSkew, "+0.0;-0.0") + " pts", na(putSkew) ? c_bg : color.new(c_put, 0))
-        f_cell(6, "Call skew (" + f_kstr(kCall) + ", +" + str.tostring(call_pt, "0.#") + "%)", na(callSkew) ? "—" :
-             str.tostring(ivCall * 100, "0.0") + "% · " + str.tostring(callSkew, "+0.0;-0.0") + " pts", na(callSkew) ? c_bg : color.new(c_call, 0))
-        f_cell(7, "Put skew / call skew", na(putSkew) or na(callSkew) ? "—" : str.tostring(putSkew - callSkew, "0.0") + " pts wider on the put side", c_bg)
-        f_cell(8, "Reference vol", na(refVol) ? "—" : (ref_in == "Custom" ? ref_sym : refSymbol) + " " + str.tostring(refVol, "0.00"), c_bg)
-        f_cell(9, "Strikes used / skipped", str.tostring(n) + " / " + str.tostring(skipped) + " (stale or no price)", c_bg)
-        f_cell(10, "Ticker example", f_sym(yymmdd, true, kAtm), c_bg)
+        dte = math.round(T * 365)
+        expStr = "20" + str.substring(yymmdd, 0, 2) + "-" + str.substring(yymmdd, 2, 4) + "-" + str.substring(yymmdd, 4, 6)
+        f_cell(0, "Expiry", n >= 3 ? expStr + " (" + str.tostring(dte) + "d)" : "no fresh option prices found", n >= 3 ? c_txt : #ff5252)
+        f_cell(1, "Spot / forward", str.tostring(S, "0.00") + " / " + str.tostring(F, "0.00"), c_txt)
+        f_cell(2, "ATM IV", na(atmIV) ? "—" : str.tostring(atmIV * 100, "0.0") + "%", c_mid)
+        f_cell(3, "Put skew (" + str.replace(f_kstr(kPut), ".0", "") + "P, " + str.tostring(put_pt, "0.#") + "% OTM)",
+             na(putSkew) ? "—" : str.tostring(putSkew, "+0.0;-0.0") + " pts", c_put)
+        f_cell(4, "Call skew (" + str.replace(f_kstr(kCall), ".0", "") + "C, " + str.tostring(call_pt, "0.#") + "% OTM)",
+             na(callSkew) ? "—" : str.tostring(callSkew, "+0.0;-0.0") + " pts", c_call)
+        f_cell(5, "Strikes used", str.tostring(n) + " of " + str.tostring(tried), c_txt)
+        f_cell(6, "Contracts", root + " · " + (exp_over != "" ? "override" : exp_style == "Monthly (3rd Friday)" ? "monthly" :
+             exp_style == "Friday weekly" ? "weekly" : "daily") + " · " + (useParity ? "parity fwd" : "est. fwd"), c_txt)
+        f_cell(7, "Last-trade prices", "stale contracts skipped", c_dim, "tiny")
