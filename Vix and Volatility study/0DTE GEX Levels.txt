@@ -115,10 +115,13 @@ f_gamma(float S, float K, float T, float sig) =>
     d1 = (math.log(S / K) + 0.5 * sig * sig * T) / sq
     f_npdf(d1) / (S * sq)
 
-// [last price, today's volume] of a contract that traded today
+// the underlying's latest daily session (bar open time)
+undDayT = request.security(undSymbol, "D", time, lookahead = barmerge.lookahead_on)
+
+// [last price, today's volume] of a contract; "fresh" = traded on the underlying's latest session (works at weekends)
 f_opt(string sym) =>
-    [c, v, t] = request.security(sym, "D", [close, volume, time], ignore_invalid_symbol = true)
-    ok = not na(c) and not na(t) and t >= timenow - 4 * 86400000
+    [c, v, t] = request.security(sym, "D", [close, volume, time], ignore_invalid_symbol = true, lookahead = barmerge.lookahead_on)
+    ok = not na(c) and not na(t) and t >= undDayT - 12 * 3600000
     [ok ? c : na, ok ? v : na]
 
 f_money(float x) =>

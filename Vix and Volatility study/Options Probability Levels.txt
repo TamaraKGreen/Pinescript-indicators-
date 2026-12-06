@@ -125,10 +125,13 @@ f_iv(float px, float F, float K, float T, float r, bool call) =>
                 lo := mid
         iv := 0.5 * (lo + hi)
     iv
+// the underlying's latest daily session (bar open time)
+undDayT = request.security(undSymbol, "D", time, lookahead = barmerge.lookahead_on)
 
+// last daily price of an option, if it traded within N days of the underlying's latest session (works at weekends)
 f_opt(string sym) =>
-    [c, t] = request.security(sym, "D", [close, time], ignore_invalid_symbol = true)
-    fresh = not na(c) and not na(t) and t >= timenow - stale_d * 86400000
+    [c, t] = request.security(sym, "D", [close, time], ignore_invalid_symbol = true, lookahead = barmerge.lookahead_on)
+    fresh = not na(c) and not na(t) and t >= undDayT - stale_d * 86400000
     fresh ? c : na
 
 // smile: linear interpolation in strike, flat beyond the ends; returns [iv, slope]
