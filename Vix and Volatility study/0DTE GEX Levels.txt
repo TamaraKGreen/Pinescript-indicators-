@@ -24,14 +24,21 @@ und_mode  = input.string("Auto", "Options underlying", options = ["Auto", "Custo
      tooltip = "Auto: the chart's own options (SPY, QQQ, IWM, SPX>SPXW, NDX>NDXP); NQ / MNQ use QQQ, ES / MES use SPY, and levels are converted to the chart's price with the live ratio.")
 und_sym   = input.symbol("NASDAQ:QQQ", "Custom underlying symbol", group = g_U)
 und_root  = input.string("QQQ", "Custom option root", group = g_U)
-n_side    = input.int(8, "Strikes each side of spot", minval = 3, maxval = 9, group = g_U,
-     tooltip = "Each strike needs a call and a put request; Pine limits the number of requests, so 8 (17 strikes, 34 contracts) is about the maximum.")
+c_mode    = input.string("OTM only (twice the strikes)", "Contracts", options = ["OTM only (twice the strikes)", "Calls and puts at every strike"], group = g_U,
+     tooltip = "OTM only: puts below spot, calls above, both at the money - one request per strike, so the same request budget covers twice the range. 0DTE volume and gamma sit almost entirely out of the money.")
+n_side    = input.int(18, "Strikes each side of spot", minval = 3, maxval = 30, group = g_U,
+     tooltip = "Pine limits how many symbols a script can request (about 40 on most plans). OTM only: 18 each side = 38 requests. Calls and puts at every strike: 9 each side = 38. If TradingView reports too many requests, lower this.")
 step_in   = input.float(0, "Strike grid (0 = auto: 1 for ETFs, 5 for SPX / NDX / RUT)", minval = 0, step = 0.5, group = g_U)
 exp_over  = input.string("", "Expiry override (YYMMDD, blank = today / next session)", group = g_U)
 
 var g_D = "========= Display =========="
 show_bars = input.bool(true, "Net exposure bars by strike", group = g_D)
 show_lv   = input.bool(true, "Call wall / put wall / gamma flip lines", group = g_D)
+n_walls   = input.int(3, "Walls each side (largest strikes)", minval = 1, maxval = 3, group = g_D)
+show_em   = input.bool(true, "Expected move (ATM straddle) lines", group = g_D)
+show_mv   = input.bool(true, "Highest-volume call / put strikes", group = g_D)
+c_em      = input.color(#9c27b0, "Expected move", group = g_D)
+c_mv      = input.color(#2962ff, "Highest volume", group = g_D)
 top_n     = input.int(3, "Also label the N largest strikes", minval = 0, maxval = 8, group = g_D)
 bar_w     = input.int(40, "Bar length for the largest strike (bars)", minval = 5, maxval = 200, group = g_D)
 gap_bars  = input.int(5, "Gap from the last bar", minval = 0, maxval = 50, group = g_D)
@@ -130,7 +137,7 @@ c_dim = color.new(chart.fg_color, 45)
 c_brd = color.new(chart.fg_color, 80)
 tsz = tab_size == "Tiny" ? size.tiny : tab_size == "Normal" ? size.normal : size.small
 var table tbl = table.new(tab_pos == "Top Left" ? position.top_left : tab_pos == "Bottom Right" ? position.bottom_right :
-     tab_pos == "Bottom Left" ? position.bottom_left : position.top_right, 2, 10, bgcolor = chart.bg_color, border_color = c_brd,
+     tab_pos == "Bottom Left" ? position.bottom_left : position.top_right, 2, 13, bgcolor = chart.bg_color, border_color = c_brd,
      border_width = 1, frame_color = c_brd, frame_width = 1)
 
 f_cell(int r, string a, string b, color bcol) =>
@@ -158,10 +165,24 @@ if barstate.islast
         array<float> volP = array.new<float>()
         int used = 0
         float totVol = 0.0
+        both = c_mode == "Calls and puts at every strike"
+        float straddle = na
         for i = -n_side to n_side
             k = k0 + i * step
-            [pc, vc] = f_opt(f_sym(yymmdd, true, k))
-            [pp, vp] = f_opt(f_sym(yymmdd, false, k))
+            float pc = na
+            float vc = na
+            float pp = na
+            float vp = na
+            if both or k >= k0
+                [a1, b1] = f_opt(f_sym(yymmdd, true, k))
+                pc := a1
+                vc := b1
+            if both or k <= k0
+                [a2, b2] = f_opt(f_sym(yymmdd, false, k))
+                pp := a2
+                vp := b2
+            if k == k0 and not na(pc) and not na(pp)
+                straddle := pc + pp
             sc = f_iv(pc, S, k, T, true)
             sp = f_iv(pp, S, k, T, false)
             // deep in-the-money options often have no usable price: borrow the other side's IV at that strike
@@ -196,6 +217,26 @@ if barstate.islast
             if array.get(gexP, i) < pwv
                 pwv := array.get(gexP, i)
                 pw := array.get(ks, i)
+        // walls 1-3: largest positive (call) and largest negative (put) strikes
+        cIdx = array.sort_indices(gexC, order.descending)
+        pIdx = array.sort_indices(gexP, order.ascending)
+        array<float> cWalls = array.new<float>()
+        array<float> pWalls = array.new<float>()
+        array<float> cVals = array.new<float>()
+        array<float> pVals = array.new<float>()
+        for r = 0 to math.min(n_walls, n) - 1
+            ic = array.get(cIdx, r)
+            ip = array.get(pIdx, r)
+            if array.get(gexC, ic) > 0
+                array.push(cWalls, array.get(ks, ic))
+                array.push(cVals, array.get(gexC, ic))
+            if array.get(gexP, ip) < 0
+                array.push(pWalls, array.get(ks, ip))
+                array.push(pVals, array.get(gexP, ip))
+        mvC = array.get(ks, array.get(array.sort_indices(volC, order.descending), 0))
+        mvP = array.get(ks, array.get(array.sort_indices(volP, order.descending), 0))
+        mvCv = array.max(volC)
+        mvPv = array.max(volP)
         // gamma flip: total exposure re-computed at hypothetical spots across the strike range
         float flip = na
         float prevG = na
@@ -251,18 +292,39 @@ if barstate.islast
                          color = color.new(g >= 0 ? c_pos : c_neg, 75), textcolor = chart.fg_color, size = size.small)
         if show_lv
             lineStart = bar_index - 60
-            if not na(cw)
-                line.new(lineStart, cw * ratio, x0 + bar_w, cw * ratio, color = c_pos, width = 2)
-                label.new(lineStart, cw * ratio, "Call wall " + f_kstr(cw) + (ratio != 1 ? " (" + str.tostring(cw * ratio, format.mintick) + ")" : ""),
-                     style = label.style_label_lower_left, color = color.new(c_pos, 100), textcolor = c_pos, size = size.small)
-            if not na(pw)
-                line.new(lineStart, pw * ratio, x0 + bar_w, pw * ratio, color = c_neg, width = 2)
-                label.new(lineStart, pw * ratio, "Put wall " + f_kstr(pw) + (ratio != 1 ? " (" + str.tostring(pw * ratio, format.mintick) + ")" : ""),
-                     style = label.style_label_upper_left, color = color.new(c_neg, 100), textcolor = c_neg, size = size.small)
+            for r = 0 to array.size(cWalls) - 1
+                k = array.get(cWalls, r)
+                line.new(lineStart, k * ratio, x0 + bar_w, k * ratio, color = color.new(c_pos, r == 0 ? 0 : 40), width = r == 0 ? 2 : 1,
+                     style = r == 0 ? line.style_solid : line.style_dotted)
+                label.new(lineStart, k * ratio, "Call wall " + str.tostring(r + 1) + "  " + f_kstr(k) + (ratio != 1 ? " (" + str.tostring(k * ratio, format.mintick) + ")" : "") +
+                     "  " + f_money(array.get(cVals, r)), style = label.style_label_lower_left, color = color.new(c_pos, 100), textcolor = c_pos, size = size.small)
+            for r = 0 to array.size(pWalls) - 1
+                k = array.get(pWalls, r)
+                line.new(lineStart, k * ratio, x0 + bar_w, k * ratio, color = color.new(c_neg, r == 0 ? 0 : 40), width = r == 0 ? 2 : 1,
+                     style = r == 0 ? line.style_solid : line.style_dotted)
+                label.new(lineStart, k * ratio, "Put wall " + str.tostring(r + 1) + "  " + f_kstr(k) + (ratio != 1 ? " (" + str.tostring(k * ratio, format.mintick) + ")" : "") +
+                     "  " + f_money(array.get(pVals, r)), style = label.style_label_upper_left, color = color.new(c_neg, 100), textcolor = c_neg, size = size.small)
             if not na(flip)
                 line.new(lineStart, flip * ratio, x0 + bar_w, flip * ratio, color = c_flip, width = 2, style = line.style_dashed)
                 label.new(lineStart, flip * ratio, "Gamma flip " + str.tostring(flip, "0.00") + (ratio != 1 ? " (" + str.tostring(flip * ratio, format.mintick) + ")" : ""),
                      style = label.style_label_lower_left, color = color.new(c_flip, 100), textcolor = c_flip, size = size.small)
+
+        if show_em and not na(straddle)
+            for sgn in array.from(1.0, -1.0)
+                y = (S + sgn * straddle) * ratio
+                line.new(bar_index - 60, y, x0 + bar_w, y, color = c_em, style = line.style_dashed)
+                label.new(bar_index - 60, y, "Expected move " + (sgn > 0 ? "+" : "-") + str.tostring(straddle, "0.00") + "  " + str.tostring(S + sgn * straddle, "0.00") +
+                     (ratio != 1 ? " (" + str.tostring(y, format.mintick) + ")" : ""), style = sgn > 0 ? label.style_label_lower_left : label.style_label_upper_left,
+                     color = color.new(c_em, 100), textcolor = c_em, size = size.small)
+        if show_mv
+            if mvCv > 0
+                line.new(x0, mvC * ratio, x0 + bar_w, mvC * ratio, color = c_mv, width = 1)
+                label.new(x0 + bar_w, mvC * ratio, "Most call volume " + f_kstr(mvC) + " (" + str.tostring(mvCv, "#,###") + ")", style = label.style_label_left,
+                     color = color.new(c_mv, 80), textcolor = chart.fg_color, size = size.tiny)
+            if mvPv > 0
+                line.new(x0, mvP * ratio, x0 + bar_w, mvP * ratio, color = c_mv, width = 1)
+                label.new(x0 + bar_w, mvP * ratio, "Most put volume " + f_kstr(mvP) + " (" + str.tostring(mvPv, "#,###") + ")", style = label.style_label_left,
+                     color = color.new(c_mv, 80), textcolor = chart.fg_color, size = size.tiny)
 
         // ---- table ----
         regime = total >= 0 ? "POSITIVE: dealers dampen moves" : "NEGATIVE: dealers amplify moves"
@@ -270,8 +332,17 @@ if barstate.islast
         f_cell(1, "Spot" + (ratio != 1 ? " (chart)" : ""), str.tostring(S, "0.00") + (ratio != 1 ? "  (" + str.tostring(close, format.mintick) + ")" : ""), c_txt)
         f_cell(2, "Net GEX per 1% move", f_money(total), total >= 0 ? c_pos : c_neg)
         f_cell(3, "Regime", regime, total >= 0 ? c_pos : c_neg)
-        f_cell(4, "Call wall", na(cw) ? "—" : f_kstr(cw) + "  " + f_money(cwv), c_pos)
-        f_cell(5, "Put wall", na(pw) ? "—" : f_kstr(pw) + "  " + f_money(pwv), c_neg)
+        cwTxt = ""
+        for r = 0 to array.size(cWalls) - 1
+            cwTxt += (r > 0 ? " / " : "") + f_kstr(array.get(cWalls, r))
+        pwTxt = ""
+        for r = 0 to array.size(pWalls) - 1
+            pwTxt += (r > 0 ? " / " : "") + f_kstr(array.get(pWalls, r))
+        f_cell(4, "Call walls", cwTxt == "" ? "—" : cwTxt, c_pos)
+        f_cell(5, "Put walls", pwTxt == "" ? "—" : pwTxt, c_neg)
         f_cell(6, "Gamma flip", na(flip) ? "none in range" : str.tostring(flip, "0.00") + (S > flip ? " (spot above)" : " (spot below)"), c_flip)
-        f_cell(7, "Contracts with volume", str.tostring(used) + " of " + str.tostring(2 * n) + " · volume " + str.tostring(totVol, "#,###"), c_txt)
-        f_cell(8, "Size / sign", "today's volume · calls +, puts −", c_dim)
+        f_cell(7, "Expected move (ATM straddle)", na(straddle) ? "—" : "±" + str.tostring(straddle, "0.00") + "  " + str.tostring(S - straddle, "0.00") + " – " + str.tostring(S + straddle, "0.00"), c_em)
+        f_cell(8, "Most volume: call / put", f_kstr(mvC) + " / " + f_kstr(mvP), c_mv)
+        f_cell(9, "Strikes covered", f_kstr(array.get(ks, 0)) + " – " + f_kstr(array.get(ks, n - 1)) + " (" + str.tostring(n) + ")", c_txt)
+        f_cell(10, "Contracts with volume", str.tostring(used) + " · volume " + str.tostring(totVol, "#,###"), c_txt)
+        f_cell(11, "Size / sign", "today's volume · calls +, puts −", c_dim)
