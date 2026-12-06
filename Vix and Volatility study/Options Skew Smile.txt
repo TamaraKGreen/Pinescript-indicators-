@@ -2,7 +2,7 @@
 // © notprofessorgreen
 
 //@version=6
-indicator("Options Skew Smile", shorttitle = "Skew Smile", overlay = false, max_lines_count = 400, max_labels_count = 200, max_polylines_count = 10)
+indicator("Options Skew Smile", shorttitle = "Skew Smile", overlay = true, max_lines_count = 400, max_labels_count = 200, max_polylines_count = 10)
 
 // Implied-volatility smile for one expiry of the chart's underlying, built live from OPRA option prices.
 // - Strikes: out-of-the-money puts below the forward, out-of-the-money calls above it, spread evenly over a range
@@ -47,6 +47,8 @@ c_mid     = input.color(#ffb300, "At the money", group = g_DIS)
 c_call    = input.color(#4caf50, "Call wing", group = g_DIS)
 c_ref     = input.color(#9c9c9c, "Reference vol", group = g_DIS)
 smooth    = input.int(5, "Curve smoothing (segments between strikes)", minval = 1, maxval = 8, group = g_DIS)
+band_len  = input.int(100, "Curve height: fit to the high-low of the last N bars", minval = 10, maxval = 1000, group = g_DIS,
+     tooltip = "The smile is drawn on the price chart, to the right of the last bar. Its height is scaled to the range of the last N bars; the IV values are in the labels and the table (the price axis does not show IV).")
 tab_pos   = input.string("Top Right", "Table position", options = ["Top Right", "Top Left", "Bottom Right", "Bottom Left"], group = g_DIS)
 tab_size  = input.string("Small", "Table text size", options = ["Tiny", "Small", "Normal"], group = g_DIS)
 
@@ -131,6 +133,8 @@ f_opt(string sym) =>
 // Build on the last bar
 // ===================================================================================================================
 spotPrev = request.security(syminfo.tickerid, "D", close[1], lookahead = barmerge.lookahead_on)
+bandLo = ta.lowest(low, band_len)
+bandHi = ta.highest(high, band_len)
 refVol = ref_in == "None" ? na : request.security(refSymbol, "D", close, ignore_invalid_symbol = true)
 refName = ref_in == "Custom" ? str.replace_all(str.replace_all(ref_sym, "CBOE:", ""), "TVC:", "") : str.replace(refSymbol, "CBOE:", "")
 
@@ -163,6 +167,10 @@ f_xp(int x0, float kMin, float kMax, int xw, float k) =>
 // 0 at the left end, 1 at the forward, 2 at the right end (for the colour gradient)
 f_up(float F, float kMin, float kMax, float k) =>
     k <= F ? (F - kMin > 0 ? (k - kMin) / (F - kMin) : 1.0) : 1 + (kMax - F > 0 ? (k - F) / (kMax - F) : 1.0)
+
+// IV (%) -> price-chart y: base maps to the bottom of the recent range, top to its high
+f_py(float v, float base, float top, float lo, float hi) =>
+    lo + (v - base) / (top - base) * (hi - lo)
 
 f_dates(int t0) =>
     // the computed expiry, then the day before it (holiday Fridays), then one week later
@@ -248,6 +256,9 @@ if barstate.islast
             yMax = array.max(ivs)
             yMin = math.min(array.min(ivs), na(atmIV) ? array.min(ivs) : atmIV * 100)
             base = yMin - 0.25 * (yMax - yMin)
+            top = yMax + 0.15 * (yMax - yMin)
+            lo = bandLo
+            hi = bandHi
             xF = f_xp(x0, kMin, kMax, xw, F)
             // u: 0 at the left end, 1 at the forward, 2 at the right end
             array<chart.point> putPts = array.new<chart.point>()
@@ -266,53 +277,56 @@ if barstate.islast
                     kb = k1 + (k2 - k1) * ta1
                     ya = f_cr(y0, y1, y2, y3, ta0)
                     yb = f_cr(y0, y1, y2, y3, ta1)
-                    line.new(f_xp(x0, kMin, kMax, xw, ka), ya, f_xp(x0, kMin, kMax, xw, kb), yb, color = f_col(f_up(F, kMin, kMax, 0.5 * (ka + kb))), width = 3)
-                    pt = chart.point.from_index(f_xp(x0, kMin, kMax, xw, ka), ya)
+                    line.new(f_xp(x0, kMin, kMax, xw, ka), f_py(ya, base, top, lo, hi), f_xp(x0, kMin, kMax, xw, kb), f_py(yb, base, top, lo, hi), color = f_col(f_up(F, kMin, kMax, 0.5 * (ka + kb))), width = 3)
+                    pt = chart.point.from_index(f_xp(x0, kMin, kMax, xw, ka), f_py(ya, base, top, lo, hi))
                     if ka <= F
                         array.push(putPts, pt)
                     if ka >= F
                         array.push(callPts, pt)
-            array.push(callPts, chart.point.from_index(f_xp(x0, kMin, kMax, xw, kMax), array.get(ivs, n - 1)))
+            array.push(callPts, chart.point.from_index(f_xp(x0, kMin, kMax, xw, kMax), f_py(array.get(ivs, n - 1), base, top, lo, hi)))
             // shaded areas under each wing, meeting at the forward
-            yF = na(atmIV) ? base : atmIV * 100
+            yF = f_py(na(atmIV) ? base : atmIV * 100, base, top, lo, hi)
             array.push(putPts, chart.point.from_index(xF, yF))
-            array.push(putPts, chart.point.from_index(xF, base))
-            array.push(putPts, chart.point.from_index(x0, base))
+            array.push(putPts, chart.point.from_index(xF, lo))
+            array.push(putPts, chart.point.from_index(x0, lo))
             array.unshift(callPts, chart.point.from_index(xF, yF))
-            array.push(callPts, chart.point.from_index(f_xp(x0, kMin, kMax, xw, kMax), base))
-            array.push(callPts, chart.point.from_index(xF, base))
+            array.push(callPts, chart.point.from_index(f_xp(x0, kMin, kMax, xw, kMax), lo))
+            array.push(callPts, chart.point.from_index(xF, lo))
             polyline.new(putPts, closed = true, line_color = color.new(c_put, 100), fill_color = color.new(c_put, 88))
             polyline.new(callPts, closed = true, line_color = color.new(c_call, 100), fill_color = color.new(c_call, 88))
             // strike dots, labels and the strike axis
             for i = 0 to n - 1
                 k = array.get(ks, i)
                 y = array.get(ivs, i)
+                yp = f_py(y, base, top, lo, hi)
                 col = f_col(f_up(F, kMin, kMax, k))
                 x = f_xp(x0, kMin, kMax, xw, k)
-                label.new(x, y, "", style = label.style_circle, color = col, size = size.tiny)
+                label.new(x, yp, "•", style = label.style_none, textcolor = col, size = size.normal)
                 tag = f_kstr(k) + (array.get(isC, i) ? "C " : "P ") + str.tostring(y, "0.0") + "%"
                 tag := str.replace(tag, ".0C", "C")
                 tag := str.replace(tag, ".0P", "P")
                 if i == 0 or i == n - 1
-                    label.new(x, y, tag, style = label.style_label_down, color = color.new(col, 70), textcolor = col, size = size.small)
+                    label.new(x, yp, tag, style = label.style_label_down, color = color.new(col, 70), textcolor = col, size = size.small)
                 else if i % 3 == 0
-                    label.new(x, y, tag, style = label.style_label_lower_left, color = color.new(col, 100), textcolor = col, size = size.small)
+                    label.new(x, yp, tag, style = label.style_label_lower_left, color = color.new(col, 100), textcolor = col, size = size.small)
                 if i % 3 == 0 or i == n - 1
-                    label.new(x, base, str.replace(f_kstr(k), ".0", ""), style = label.style_label_up, color = color.new(c_dim, 100),
+                    label.new(x, lo, str.replace(f_kstr(k), ".0", ""), style = label.style_label_up, color = color.new(c_dim, 100),
                          textcolor = c_dim, size = size.small)
             // ATM marker and drop line
             if not na(atmIV)
-                label.new(xF, atmIV * 100, "", style = label.style_circle, color = c_mid, size = size.small)
-                label.new(xF, atmIV * 100, "ATM " + str.tostring(atmIV * 100, "0.0") + "%", style = label.style_label_lower_left,
+                ya_ = f_py(atmIV * 100, base, top, lo, hi)
+                label.new(xF, ya_, "●", style = label.style_none, textcolor = c_mid, size = size.normal)
+                label.new(xF, ya_, "ATM " + str.tostring(atmIV * 100, "0.0") + "%", style = label.style_label_lower_left,
                      color = color.new(c_mid, 75), textcolor = c_mid, size = size.small)
-                line.new(xF, atmIV * 100, xF, base, color = color.new(c_mid, 40), style = line.style_dotted)
+                line.new(xF, ya_, xF, lo, color = color.new(c_mid, 40), style = line.style_dotted)
             // reference vol
             if not na(refVol)
-                line.new(x0, refVol, x0 + xw + 2, refVol, color = color.new(c_ref, 30), style = line.style_dotted)
-                label.new(x0 + xw + 2, refVol, refName + " " + str.tostring(refVol, "0.00"), style = label.style_label_left,
+                yr = f_py(refVol, base, top, lo, hi)
+                line.new(x0, yr, x0 + xw + 2, yr, color = color.new(c_ref, 30), style = line.style_dotted)
+                label.new(x0 + xw + 2, yr, refName + " " + str.tostring(refVol, "0.00"), style = label.style_label_left,
                      color = color.new(c_ref, 70), textcolor = chart.fg_color, size = size.small)
             // title
-            label.new(x0 + int(xw / 2), yMax + 0.08 * (yMax - yMin), "Skew Smile · " + root + " options", style = label.style_label_down,
+            label.new(x0 + int(xw / 2), hi, "Skew Smile · " + root + " options", style = label.style_label_down,
                  color = color.new(chart.fg_color, 85), textcolor = chart.fg_color, size = size.small)
 
         // ---- table ----
