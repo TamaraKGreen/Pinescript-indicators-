@@ -1,0 +1,277 @@
+// This source code is subject to the terms of the Mozilla Public License 2.0 at https://mozilla.org/MPL/2.0/
+// © notprofessorgreen
+
+//@version=6
+indicator("0DTE GEX Levels", shorttitle = "0DTE GEX", overlay = true, max_lines_count = 200, max_labels_count = 200, max_boxes_count = 100)
+
+// Gamma exposure of same-day (0DTE) options, built live from OPRA prices and drawn as levels on the chart.
+// - For each strike around spot: the 0DTE call and put, each one's implied volatility from its last price, then its
+//   gamma (Black-Scholes, time to 16:00 New York).
+// - Exposure per strike = gamma x size x 100 x spot^2 x 1% (dollars of hedging per 1% move). Calls +, puts -
+//   (the usual dealer convention: customers own the options, dealers are short them).
+// - Size = today's volume for each contract (0DTE open interest is from the prior day). Volume does not say who
+//   bought or sold, so treat the sign convention as an assumption.
+// - Levels: call wall (largest +), put wall (largest -), gamma flip (where total exposure changes sign, re-computed on
+//   a grid of hypothetical spot prices), and net exposure by strike as bars to the right of the last bar.
+// - On NQ / MNQ charts the levels come from QQQ, on ES / MES from SPY, converted with the live price ratio.
+// Needs OPRA options data. Use an intraday chart.
+
+// ===================================================================================================================
+// Inputs
+// ===================================================================================================================
+var g_U = "========= Underlying =========="
+und_mode  = input.string("Auto", "Options underlying", options = ["Auto", "Custom"], group = g_U,
+     tooltip = "Auto: the chart's own options (SPY, QQQ, IWM, SPX>SPXW, NDX>NDXP); NQ / MNQ use QQQ, ES / MES use SPY, and levels are converted to the chart's price with the live ratio.")
+und_sym   = input.symbol("NASDAQ:QQQ", "Custom underlying symbol", group = g_U)
+und_root  = input.string("QQQ", "Custom option root", group = g_U)
+n_side    = input.int(8, "Strikes each side of spot", minval = 3, maxval = 9, group = g_U,
+     tooltip = "Each strike needs a call and a put request; Pine limits the number of requests, so 8 (17 strikes, 34 contracts) is about the maximum.")
+step_in   = input.float(0, "Strike grid (0 = auto: 1 for ETFs, 5 for SPX / NDX / RUT)", minval = 0, step = 0.5, group = g_U)
+exp_over  = input.string("", "Expiry override (YYMMDD, blank = today / next session)", group = g_U)
+
+var g_D = "========= Display =========="
+show_bars = input.bool(true, "Net exposure bars by strike", group = g_D)
+show_lv   = input.bool(true, "Call wall / put wall / gamma flip lines", group = g_D)
+top_n     = input.int(3, "Also label the N largest strikes", minval = 0, maxval = 8, group = g_D)
+bar_w     = input.int(40, "Bar length for the largest strike (bars)", minval = 5, maxval = 200, group = g_D)
+gap_bars  = input.int(5, "Gap from the last bar", minval = 0, maxval = 50, group = g_D)
+c_pos     = input.color(#26a69a, "Positive gamma", group = g_D)
+c_neg     = input.color(#ef5350, "Negative gamma", group = g_D)
+c_flip    = input.color(#ffb300, "Gamma flip", group = g_D)
+tab_pos   = input.string("Top Right", "Table position", options = ["Top Right", "Top Left", "Bottom Right", "Bottom Left"], group = g_D)
+tab_size  = input.string("Small", "Table text size", options = ["Tiny", "Small", "Normal"], group = g_D)
+
+// ===================================================================================================================
+// Underlying and contracts
+// ===================================================================================================================
+cr = syminfo.root
+isNQ = cr == "NQ" or cr == "MNQ"
+isES = cr == "ES" or cr == "MES"
+tk = syminfo.ticker
+undSymbol = und_mode == "Custom" ? und_sym : isNQ ? "NASDAQ:QQQ" : isES ? "AMEX:SPY" : syminfo.tickerid
+root = und_mode == "Custom" ? und_root : isNQ ? "QQQ" : isES ? "SPY" : tk == "SPX" ? "SPXW" : tk == "NDX" ? "NDXP" : tk == "RUT" ? "RUTW" : tk
+isIndex = root == "SPXW" or root == "NDXP" or root == "RUTW"
+step = step_in > 0 ? step_in : isIndex ? 5.0 : 1.0
+
+f_kstr(float k) =>
+    str.tostring(k, "0.0##")
+
+f_sym(string yymmdd, bool call, float k) =>
+    "OPRA:" + root + yymmdd + (call ? "C" : "P") + f_kstr(k)
+
+// today's expiry, or the next weekday after 16:15 New York / at weekends
+f_expiry(int now) =>
+    int t = now
+    if hour(now, "America/New_York") * 60 + minute(now, "America/New_York") >= 975
+        t += 86400000
+    for k = 0 to 4
+        dw = dayofweek(t, "America/New_York")
+        if dw == dayofweek.saturday or dw == dayofweek.sunday
+            t += 86400000
+    t
+
+// ===================================================================================================================
+// Black-Scholes (rates ~ 0 over a day)
+// ===================================================================================================================
+f_npdf(float x) =>
+    math.exp(-0.5 * x * x) / math.sqrt(2 * math.pi)
+
+f_ncdf(float x) =>
+    z = math.abs(x)
+    t = 1.0 / (1.0 + 0.2316419 * z)
+    p = 1.0 - f_npdf(z) * t * (0.319381530 + t * (-0.356563782 + t * (1.781477937 + t * (-1.821255978 + t * 1.330274429))))
+    x >= 0 ? p : 1.0 - p
+
+f_bs(float S, float K, float T, float sig, bool call) =>
+    sq = sig * math.sqrt(T)
+    d1 = (math.log(S / K) + 0.5 * sig * sig * T) / sq
+    d2 = d1 - sq
+    call ? S * f_ncdf(d1) - K * f_ncdf(d2) : K * f_ncdf(-d2) - S * f_ncdf(-d1)
+
+f_iv(float px, float S, float K, float T, bool call) =>
+    float iv = na
+    intrinsic = call ? math.max(S - K, 0) : math.max(K - S, 0)
+    if not na(px) and px > intrinsic and T > 0
+        lo = 0.01
+        hi = 5.0
+        for i = 0 to 50
+            mid = 0.5 * (lo + hi)
+            if f_bs(S, K, T, mid, call) > px
+                hi := mid
+            else
+                lo := mid
+        iv := 0.5 * (lo + hi)
+    iv
+
+f_gamma(float S, float K, float T, float sig) =>
+    sq = sig * math.sqrt(T)
+    d1 = (math.log(S / K) + 0.5 * sig * sig * T) / sq
+    f_npdf(d1) / (S * sq)
+
+// [last price, today's volume] of a contract that traded today
+f_opt(string sym) =>
+    [c, v, t] = request.security(sym, "D", [close, volume, time], ignore_invalid_symbol = true)
+    ok = not na(c) and not na(t) and t >= timenow - 4 * 86400000
+    [ok ? c : na, ok ? v : na]
+
+f_money(float x) =>
+    a = math.abs(x)
+    s = x < 0 ? "-" : "+"
+    a >= 1e9 ? s + "$" + str.tostring(a / 1e9, "0.00") + "B" : a >= 1e6 ? s + "$" + str.tostring(a / 1e6, "0.0") + "M" : s + "$" + str.tostring(a / 1e3, "0") + "K"
+
+// ===================================================================================================================
+// Build on the last bar
+// ===================================================================================================================
+undPx = request.security(undSymbol, timeframe.period, close, ignore_invalid_symbol = true)
+ratio = undSymbol == syminfo.tickerid ? 1.0 : close / undPx
+
+c_txt = chart.fg_color
+c_dim = color.new(chart.fg_color, 45)
+c_brd = color.new(chart.fg_color, 80)
+tsz = tab_size == "Tiny" ? size.tiny : tab_size == "Normal" ? size.normal : size.small
+var table tbl = table.new(tab_pos == "Top Left" ? position.top_left : tab_pos == "Bottom Right" ? position.bottom_right :
+     tab_pos == "Bottom Left" ? position.bottom_left : position.top_right, 2, 10, bgcolor = chart.bg_color, border_color = c_brd,
+     border_width = 1, frame_color = c_brd, frame_width = 1)
+
+f_cell(int r, string a, string b, color bcol) =>
+    table.cell(tbl, 0, r, a, text_color = c_dim, bgcolor = chart.bg_color, text_size = tsz, text_halign = text.align_left)
+    table.cell(tbl, 1, r, b, text_color = bcol, bgcolor = chart.bg_color, text_size = tsz, text_font_family = font.family_monospace)
+
+if barstate.islast
+    if not timeframe.isintraday
+        f_cell(0, "0DTE GEX", "use an intraday chart", c_txt)
+    else
+        S = undPx
+        expT = f_expiry(timenow)
+        yymmdd = exp_over != "" ? exp_over : str.format_time(expT, "yyMMdd", "America/New_York")
+        closeT = timestamp("America/New_York", 2000 + int(str.tonumber(str.substring(yymmdd, 0, 2))), int(str.tonumber(str.substring(yymmdd, 2, 4))),
+             int(str.tonumber(str.substring(yymmdd, 4, 6))), 16, 0)
+        // time to the close; floor at 15 minutes so gamma does not explode into the bell (and for weekend checks)
+        T = math.max(closeT - timenow, 15 * 60000) / (365.0 * 86400000)
+        k0 = math.round(S / step) * step
+        array<float> ks = array.new<float>()
+        array<float> gexC = array.new<float>()
+        array<float> gexP = array.new<float>()
+        array<float> ivC = array.new<float>()
+        array<float> ivP = array.new<float>()
+        array<float> volC = array.new<float>()
+        array<float> volP = array.new<float>()
+        int used = 0
+        float totVol = 0.0
+        for i = -n_side to n_side
+            k = k0 + i * step
+            [pc, vc] = f_opt(f_sym(yymmdd, true, k))
+            [pp, vp] = f_opt(f_sym(yymmdd, false, k))
+            sc = f_iv(pc, S, k, T, true)
+            sp = f_iv(pp, S, k, T, false)
+            // deep in-the-money options often have no usable price: borrow the other side's IV at that strike
+            sc := na(sc) ? sp : sc
+            sp := na(sp) ? sc : sp
+            gc = na(sc) or na(vc) ? 0.0 : f_gamma(S, k, T, sc) * vc * 100 * S * S * 0.01
+            gp = na(sp) or na(vp) ? 0.0 : -f_gamma(S, k, T, sp) * vp * 100 * S * S * 0.01
+            used += (na(vc) ? 0 : 1) + (na(vp) ? 0 : 1)
+            totVol += nz(vc) + nz(vp)
+            array.push(ks, k)
+            array.push(gexC, gc)
+            array.push(gexP, gp)
+            array.push(ivC, sc)
+            array.push(ivP, sp)
+            array.push(volC, nz(vc))
+            array.push(volP, nz(vp))
+        n = array.size(ks)
+        // net by strike, walls
+        array<float> net = array.new<float>()
+        float total = 0.0
+        float cw = na
+        float pw = na
+        float cwv = 0.0
+        float pwv = 0.0
+        for i = 0 to n - 1
+            g = array.get(gexC, i) + array.get(gexP, i)
+            array.push(net, g)
+            total += g
+            if array.get(gexC, i) > cwv
+                cwv := array.get(gexC, i)
+                cw := array.get(ks, i)
+            if array.get(gexP, i) < pwv
+                pwv := array.get(gexP, i)
+                pw := array.get(ks, i)
+        // gamma flip: total exposure re-computed at hypothetical spots across the strike range
+        float flip = na
+        float prevG = na
+        float prevX = na
+        kLo = array.get(ks, 0)
+        kHi = array.get(ks, n - 1)
+        for j = 0 to 40
+            x = kLo + (kHi - kLo) * j / 40.0
+            gsum = 0.0
+            for i = 0 to n - 1
+                k = array.get(ks, i)
+                sc = array.get(ivC, i)
+                sp = array.get(ivP, i)
+                gsum += (na(sc) ? 0.0 : f_gamma(x, k, T, sc) * array.get(volC, i)) - (na(sp) ? 0.0 : f_gamma(x, k, T, sp) * array.get(volP, i))
+            if not na(prevG) and math.sign(gsum) != math.sign(prevG) and prevG != 0
+                cand = prevX + (x - prevX) * prevG / (prevG - gsum)
+                if na(flip) or math.abs(cand - S) < math.abs(flip - S)
+                    flip := cand
+            prevG := gsum
+            prevX := x
+
+        // ---- draw (levels converted to the chart's price) ----
+        while array.size(line.all) > 0
+            line.delete(array.get(line.all, 0))
+        while array.size(label.all) > 0
+            label.delete(array.get(label.all, 0))
+        while array.size(box.all) > 0
+            box.delete(array.get(box.all, 0))
+        x0 = bar_index + gap_bars
+        maxAbs = 0.0
+        for i = 0 to n - 1
+            maxAbs := math.max(maxAbs, math.abs(array.get(net, i)))
+        half = step * ratio * 0.35
+        if show_bars and maxAbs > 0
+            for i = 0 to n - 1
+                g = array.get(net, i)
+                y = array.get(ks, i) * ratio
+                len = int(math.round(math.abs(g) / maxAbs * bar_w))
+                if len > 0
+                    box.new(x0, y + half, x0 + len, y - half, bgcolor = color.new(g >= 0 ? c_pos : c_neg, 35), border_color = na)
+        // largest strikes
+        if top_n > 0 and maxAbs > 0
+            array<float> absNet = array.new<float>()
+            for i = 0 to n - 1
+                array.push(absNet, math.abs(array.get(net, i)))
+            idx = array.sort_indices(absNet, order.descending)
+            for r = 0 to math.min(top_n, n) - 1
+                i = array.get(idx, r)
+                g = array.get(net, i)
+                if g != 0
+                    y = array.get(ks, i) * ratio
+                    label.new(x0 + bar_w + 2, y, f_kstr(array.get(ks, i)) + "  " + f_money(g), style = label.style_label_left,
+                         color = color.new(g >= 0 ? c_pos : c_neg, 75), textcolor = chart.fg_color, size = size.small)
+        if show_lv
+            lineStart = bar_index - 60
+            if not na(cw)
+                line.new(lineStart, cw * ratio, x0 + bar_w, cw * ratio, color = c_pos, width = 2)
+                label.new(lineStart, cw * ratio, "Call wall " + f_kstr(cw) + (ratio != 1 ? " (" + str.tostring(cw * ratio, format.mintick) + ")" : ""),
+                     style = label.style_label_lower_left, color = color.new(c_pos, 100), textcolor = c_pos, size = size.small)
+            if not na(pw)
+                line.new(lineStart, pw * ratio, x0 + bar_w, pw * ratio, color = c_neg, width = 2)
+                label.new(lineStart, pw * ratio, "Put wall " + f_kstr(pw) + (ratio != 1 ? " (" + str.tostring(pw * ratio, format.mintick) + ")" : ""),
+                     style = label.style_label_upper_left, color = color.new(c_neg, 100), textcolor = c_neg, size = size.small)
+            if not na(flip)
+                line.new(lineStart, flip * ratio, x0 + bar_w, flip * ratio, color = c_flip, width = 2, style = line.style_dashed)
+                label.new(lineStart, flip * ratio, "Gamma flip " + str.tostring(flip, "0.00") + (ratio != 1 ? " (" + str.tostring(flip * ratio, format.mintick) + ")" : ""),
+                     style = label.style_label_lower_left, color = color.new(c_flip, 100), textcolor = c_flip, size = size.small)
+
+        // ---- table ----
+        regime = total >= 0 ? "POSITIVE: dealers dampen moves" : "NEGATIVE: dealers amplify moves"
+        f_cell(0, "0DTE GEX · " + root, used > 0 ? yymmdd + " · " + str.tostring(math.round((closeT - timenow) / 60000.0)) + " min to close" : "no 0DTE prices found", used > 0 ? c_txt : c_neg)
+        f_cell(1, "Spot" + (ratio != 1 ? " (chart)" : ""), str.tostring(S, "0.00") + (ratio != 1 ? "  (" + str.tostring(close, format.mintick) + ")" : ""), c_txt)
+        f_cell(2, "Net GEX per 1% move", f_money(total), total >= 0 ? c_pos : c_neg)
+        f_cell(3, "Regime", regime, total >= 0 ? c_pos : c_neg)
+        f_cell(4, "Call wall", na(cw) ? "—" : f_kstr(cw) + "  " + f_money(cwv), c_pos)
+        f_cell(5, "Put wall", na(pw) ? "—" : f_kstr(pw) + "  " + f_money(pwv), c_neg)
+        f_cell(6, "Gamma flip", na(flip) ? "none in range" : str.tostring(flip, "0.00") + (S > flip ? " (spot above)" : " (spot below)"), c_flip)
+        f_cell(7, "Contracts with volume", str.tostring(used) + " of " + str.tostring(2 * n) + " · volume " + str.tostring(totVol, "#,###"), c_txt)
+        f_cell(8, "Size / sign", "today's volume · calls +, puts −", c_dim)
