@@ -2,7 +2,7 @@
 // © notprofessorgreen
 
 //@version=6
-indicator("GEX Dashboard", shorttitle = "GEX Dash", overlay = true, max_lines_count = 300, max_labels_count = 300, max_boxes_count = 300, max_polylines_count = 10)
+indicator("GEX Dashboard", shorttitle = "GEX Dash", overlay = true, max_lines_count = 300, max_labels_count = 300, max_boxes_count = 500, max_polylines_count = 10)
 
 // Dealer exposure dashboard built live from OPRA option prices: gamma (GEX), vanna (VEX), charm (CEX) and delta (DEX)
 // for today's expiry (0DTE) plus the next expiry, with structural levels, a strike heatmap, an exposure profile and the
@@ -22,7 +22,7 @@ indicator("GEX Dashboard", shorttitle = "GEX Dash", overlay = true, max_lines_co
 // ===================================================================================================================
 // Inputs
 // ===================================================================================================================
-var g_U = "========= Options data =========="
+var g_U = "1 · Options data"
 und_mode  = input.string("Auto", "Options underlying", options = ["Auto", "Custom"], group = g_U,
      tooltip = "Auto: the chart's own options (SPY, QQQ, IWM, SPX>SPXW, NDX>NDXP); NQ / MNQ use QQQ, ES / MES use SPY, and levels are converted to the chart's price with the live ratio.")
 und_sym   = input.symbol("NASDAQ:QQQ", "Custom underlying symbol", group = g_U)
@@ -35,52 +35,94 @@ step_in   = input.float(0, "Strike grid (0 = auto: 1 for ETFs, 5 for SPX / NDX /
 exp_over  = input.string("", "0DTE expiry override (YYMMDD, blank = today / next session)", group = g_U)
 min_px    = input.float(0.05, "Ignore option prices below (for the IV skew)", minval = 0, step = 0.01, group = g_U,
      tooltip = "Far out-of-the-money contracts at 1-4 cents give unreliable implied volatility. They still count towards exposure.")
+prof_mode = input.string("0DTE + next (combined)", "Expiries used", options = ["0DTE + next (combined)", "0DTE only", "Next expiry only"], group = g_U,
+     tooltip = "Which expiries feed the heatmap, profile, walls, HVL and transition zone. Next-expiry walls can also be drawn separately.")
+expo      = input.string("Gamma (GEX)", "Exposure shown in heatmap / profile", options = ["Gamma (GEX)", "Vanna (VEX)", "Charm (CEX)", "Delta (DEX)"], group = g_U,
+     tooltip = "Levels always come from gamma (and delta for D+ / D-).")
 
-var g_P = "========= Profile and heatmap =========="
-prof_mode = input.string("0DTE + next (combined)", "Expiries", options = ["0DTE + next (combined)", "0DTE only", "Next expiry only"], group = g_P,
-     tooltip = "Which expiries feed the heatmap, profile, walls, HVL and transition zone. Next-expiry walls can also be drawn separately below.")
-expo      = input.string("Gamma (GEX)", "Exposure shown", options = ["Gamma (GEX)", "Vanna (VEX)", "Charm (CEX)", "Delta (DEX)"], group = g_P,
-     tooltip = "Drives the heatmap and profile only. Levels always come from gamma (and delta for D+ / D-).")
+var g_H = "2 · Heatmap"
+show_heat = input.bool(true, "Show strike heatmap behind price", group = g_H)
+heat_bars = input.int(150, "Length (bars back from the last bar)", minval = 10, maxval = 1000, group = g_H)
+c_hpos    = input.color(#00e0c6, "Positive / negative colour", group = g_H, inline = "hc")
+c_hneg    = input.color(#8c5cff, "", group = g_H, inline = "hc")
+heat_max  = input.int(45, "Strongest strike opacity (0-100)", minval = 5, maxval = 100, group = g_H,
+     tooltip = "Opacity of the largest strike. Others scale down from it.")
+heat_con  = input.float(1.6, "Contrast", minval = 0.5, maxval = 4, step = 0.1, group = g_H,
+     tooltip = "Higher = only the biggest strikes light up; lower = more even shading.")
+heat_soft = input.bool(true, "Soft band edges", group = g_H)
+heat_fade = input.bool(true, "Fade toward the past", group = g_H)
+heat_glow = input.bool(true, "Glow line on strongest strikes, above % of max", group = g_H, inline = "gl")
+glow_min  = input.int(55, "", minval = 10, maxval = 100, group = g_H, inline = "gl")
+
+var g_P = "3 · Profile and skew"
+show_prof = input.bool(true, "Show exposure profile right of the last bar", group = g_P)
 prof_sty  = input.string("Calls and puts", "Profile bars", options = ["Calls and puts", "Net"], group = g_P)
-show_heat = input.bool(true, "Strike heatmap behind price", group = g_P)
-heat_bars = input.int(120, "Heatmap / level length (bars back)", minval = 10, maxval = 1000, group = g_P)
-show_prof = input.bool(true, "Exposure profile right of the last bar", group = g_P)
 prof_w    = input.int(40, "Profile width (bars)", minval = 5, maxval = 200, group = g_P)
 gap_bars  = input.int(4, "Gap from the last bar", minval = 0, maxval = 50, group = g_P)
-top_n     = input.int(3, "Label the N largest profile strikes", minval = 0, maxval = 8, group = g_P)
-show_skew = input.bool(true, "0DTE IV skew curve beside the profile", group = g_P)
+prof_op   = input.int(70, "Profile bar opacity (0-100)", minval = 5, maxval = 100, group = g_P)
+show_axis = input.bool(true, "Profile axis line", group = g_P)
+top_n     = input.int(3, "Label the N largest profile strikes (0 = none)", minval = 0, maxval = 8, group = g_P)
+show_skew = input.bool(true, "Show 0DTE IV skew curve", group = g_P)
+skew_lbl  = input.bool(true, "Skew labels (range / ATM IV)", group = g_P)
 skew_w    = input.int(25, "Skew curve width (bars)", minval = 5, maxval = 100, group = g_P)
+skew_gap  = input.int(4, "Gap between profile and skew (bars)", minval = 0, maxval = 50, group = g_P)
+c_skew    = input.color(#00b8d4, "Skew colour / width", group = g_P, inline = "sk")
+skew_lw   = input.int(2, "", minval = 1, maxval = 5, group = g_P, inline = "sk")
 
-var g_L = "========= Levels =========="
+var g_L = "4 · Levels"
 show_wall = input.bool(true, "Call / put walls, number per side", group = g_L, inline = "w")
 n_walls   = input.int(2, "", minval = 1, maxval = 3, group = g_L, inline = "w")
 show_hvl  = input.bool(true, "HVL (gamma flip)", group = g_L)
-show_tr   = input.bool(true, "Transition zone pTrans / cTrans, % of peak", group = g_L, inline = "t")
+show_tr   = input.bool(true, "Transition lines pTrans / cTrans, % of peak", group = g_L, inline = "t")
 tr_pct    = input.int(25, "", minval = 5, maxval = 60, group = g_L, inline = "t",
      tooltip = "The zone around the HVL where total GEX stays within this % of its largest value across the strike range: hedging is weak either way.")
+show_trb  = input.bool(true, "Transition zone shading", group = g_L)
 show_abs  = input.bool(true, "Absolute-gamma strike", group = g_L)
-show_dex  = input.bool(false, "Delta concentrations D+ / D-", group = g_L)
-show_vc   = input.bool(false, "Largest vanna / charm strikes", group = g_L)
 show_em   = input.bool(true, "Expected move (0DTE ATM straddle), add ±0.5x / 1.5x", group = g_L, inline = "e")
 em_half   = input.bool(false, "", group = g_L, inline = "e")
 show_nx   = input.bool(true, "Next-expiry call / put wall", group = g_L)
-lbl_size  = input.string("Small", "Level label size", options = ["Tiny", "Small", "Normal"], group = g_L)
+show_dex  = input.bool(false, "Delta concentrations D+ / D-", group = g_L)
+show_vc   = input.bool(false, "Largest vanna / charm strikes", group = g_L)
+c_cw      = input.color(#00bfa5, "Call wall / put wall colour", group = g_L, inline = "lc1")
+c_pw      = input.color(#7c4dff, "", group = g_L, inline = "lc1")
+c_flip    = input.color(#ffab00, "HVL / transition colour", group = g_L, inline = "lc2")
+c_em      = input.color(#ec407a, "Expected move / absolute gamma", group = g_L, inline = "lc3")
+c_abs     = input.color(#00b0ff, "", group = g_L, inline = "lc3")
+c_dex     = input.color(#78909c, "Delta / vanna / charm colour", group = g_L, inline = "lc4")
+w_main    = input.int(2, "Line width: C1 / P1 / HVL, others", minval = 1, maxval = 5, group = g_L, inline = "lw")
+w_other   = input.int(1, "", minval = 1, maxval = 5, group = g_L, inline = "lw")
+st_main   = input.string("Solid", "Line style: walls, HVL, others", options = ["Solid", "Dashed", "Dotted"], group = g_L, inline = "ls")
+st_hvl    = input.string("Dashed", "", options = ["Solid", "Dashed", "Dotted"], group = g_L, inline = "ls")
+st_other  = input.string("Dotted", "", options = ["Solid", "Dashed", "Dotted"], group = g_L, inline = "ls")
+ln_from   = input.string("Heatmap start", "Lines start at", options = ["Heatmap start", "Last bar"], group = g_L)
 
-var g_C = "========= Colours =========="
-c_pos   = input.color(#29b6f6, "Positive / negative exposure", group = g_C, inline = "c1")
-c_neg   = input.color(#ff7043, "", group = g_C, inline = "c1")
-c_flip  = input.color(#ffca28, "HVL-transition / expected move", group = g_C, inline = "c2")
-c_em    = input.color(#b388ff, "", group = g_C, inline = "c2")
-c_abs   = input.color(#eceff1, "Absolute gamma / delta-vanna-charm", group = g_C, inline = "c3")
-c_dex   = input.color(#80cbc4, "", group = g_C, inline = "c3")
-c_skew  = input.color(#4dd0e1, "IV skew", group = g_C, inline = "c4")
+var g_B = "5 · Labels"
+show_lbl  = input.bool(true, "Show level labels", group = g_B)
+lbl_side  = input.string("Right", "Label side", options = ["Right", "Left"], group = g_B,
+     tooltip = "Right: one column after the profile and skew curve. Left: at the start of the lines.")
+lbl_size  = input.string("Small", "Label size", options = ["Tiny", "Small", "Normal", "Large"], group = g_B)
+c_ltxt    = input.color(#000000, "Label text colour", group = g_B)
+lbl_bg    = input.bool(true, "Label background in the level's colour, opacity", group = g_B, inline = "lb")
+lbl_op    = input.int(45, "", minval = 5, maxval = 100, group = g_B, inline = "lb")
+lbl_px    = input.bool(true, "Show prices in labels", group = g_B)
+lbl_merge = input.bool(true, "Merge labels of levels at the same price", group = g_B)
 
-var g_T = "========= Panel =========="
-panel   = input.string("Full", "Panel", options = ["Full", "Compact", "Off"], group = g_T,
-     tooltip = "Compact: header, hedging-pressure gauge and the gamma / vanna / charm cards. Full adds the zone and the level ladder.")
-theme   = input.string("Dark", "Panel theme", options = ["Dark", "Chart colours"], group = g_T)
-tab_pos = input.string("Top Right", "Panel position", options = ["Top Right", "Top Left", "Bottom Right", "Bottom Left"], group = g_T)
-tab_sz  = input.string("Small", "Panel text size", options = ["Tiny", "Small", "Normal"], group = g_T)
+var g_T = "6 · Panel"
+show_tab  = input.bool(true, "Show panel", group = g_T)
+tab_pos   = input.string("Top Right", "Position", options = ["Top Right", "Middle Right", "Bottom Right", "Top Left", "Middle Left", "Bottom Left", "Top Center", "Bottom Center"], group = g_T)
+tab_sz    = input.string("Small", "Text size", options = ["Tiny", "Small", "Normal", "Large"], group = g_T)
+theme     = input.string("White", "Theme", options = ["White", "Dark", "Custom"], group = g_T)
+c_tbg     = input.color(#ffffff, "Custom: background / text / border", group = g_T, inline = "tc")
+c_ttx     = input.color(#000000, "", group = g_T, inline = "tc")
+c_tbr     = input.color(#d0d7de, "", group = g_T, inline = "tc")
+tab_col   = input.bool(true, "Colour the status words (Dampening, Buy pressure, ...)", group = g_T)
+tab_tint  = input.bool(true, "Tint level rows in the level's colour", group = g_T)
+t_head    = input.bool(true, "Section: header (symbol, spot, expiry)", group = g_T)
+t_gauge   = input.bool(true, "Section: dealer hedging pressure gauge", group = g_T)
+t_cards   = input.bool(true, "Section: gamma / vanna / charm cards", group = g_T)
+t_zone    = input.bool(true, "Section: zone", group = g_T)
+t_ladder  = input.bool(true, "Section: level ladder", group = g_T)
+t_foot    = input.bool(true, "Section: data note", group = g_T)
 
 // ===================================================================================================================
 // Underlying and contracts
@@ -196,46 +238,67 @@ f_argmax(array<float> a) =>
             idx := i
     idx
 
+
 // ===================================================================================================================
 // Styling
 // ===================================================================================================================
-dark = theme == "Dark"
-c_bg   = dark ? #0d1117 : chart.bg_color
-c_card = dark ? #161b22 : chart.bg_color
-c_brd  = dark ? #30363d : color.new(chart.fg_color, 80)
-c_txt  = dark ? #e6edf3 : chart.fg_color
-c_dim  = dark ? #8b949e : color.new(chart.fg_color, 45)
-c_buy  = #3fb950
-c_sell = #f85149
-tsz  = tab_sz == "Tiny" ? size.tiny : tab_sz == "Normal" ? size.normal : size.small
-tbig = tab_sz == "Tiny" ? size.small : tab_sz == "Normal" ? size.large : size.normal
-lsz  = lbl_size == "Tiny" ? size.tiny : lbl_size == "Normal" ? size.normal : size.small
-tpos = tab_pos == "Top Left" ? position.top_left : tab_pos == "Bottom Right" ? position.bottom_right : tab_pos == "Bottom Left" ? position.bottom_left : position.top_right
+c_pos = c_cw
+c_neg = c_pw
+thW = theme == "White"
+thD = theme == "Dark"
+c_bg   = thW ? #ffffff : thD ? #0d1117 : c_tbg
+c_card = thW ? #f3f5f8 : thD ? #161b22 : color.new(c_ttx, 94)
+c_brd  = thW ? #d0d7de : thD ? #30363d : c_tbr
+c_txt  = thW ? #000000 : thD ? #e6edf3 : c_ttx
+c_dim  = thW ? #57606a : thD ? #8b949e : color.new(c_ttx, 40)
+// status colours, darker on light backgrounds so they stay readable
+c_sUp  = not tab_col ? c_txt : thD ? #3fb950 : #1a7f37
+c_sDn  = not tab_col ? c_txt : thD ? #f85149 : #cf222e
+c_sPos = not tab_col ? c_txt : thD ? c_cw : #00695c
+c_sNeg = not tab_col ? c_txt : thD ? c_pw : #4527a0
+c_sAmb = not tab_col ? c_txt : thD ? c_flip : #9a6700
+
+f_size(string s) =>
+    s == "Tiny" ? size.tiny : s == "Normal" ? size.normal : s == "Large" ? size.large : size.small
+
+f_sty(string s) =>
+    s == "Dashed" ? line.style_dashed : s == "Dotted" ? line.style_dotted : line.style_solid
+
+tsz  = f_size(tab_sz)
+tbig = f_size(tab_sz == "Tiny" ? "Small" : tab_sz == "Small" ? "Normal" : "Large")
+lsz  = f_size(lbl_size)
+tpos = tab_pos == "Top Left" ? position.top_left : tab_pos == "Middle Left" ? position.middle_left : tab_pos == "Bottom Left" ? position.bottom_left :
+     tab_pos == "Middle Right" ? position.middle_right : tab_pos == "Bottom Right" ? position.bottom_right : tab_pos == "Top Center" ? position.top_center :
+     tab_pos == "Bottom Center" ? position.bottom_center : position.top_right
+sMain = f_sty(st_main)
+sHvl = f_sty(st_hvl)
+sOther = f_sty(st_other)
 
 ratio = undSymbol == ticker.standard(syminfo.tickerid) ? 1.0 : close / undPx
 
 var table tbl = na
 
-f_c(int col, int row, string txt, color tc, color bg, string sz, string ha, bool mono) =>
-    table.cell(tbl, col, row, txt, text_color = tc, bgcolor = bg, text_size = sz, text_halign = ha,
-         text_font_family = mono ? font.family_monospace : font.family_default)
+f_c(int col, int row, string txt, color tc, color bg, string sz, string ha) =>
+    table.cell(tbl, col, row, txt, text_color = tc, bgcolor = bg, text_size = sz, text_halign = ha, text_font_family = font.family_monospace)
 
-f_wide(int row, string txt, color tc, color bg, string sz, string ha, bool mono) =>
-    f_c(0, row, txt, tc, bg, sz, ha, mono)
-    f_c(1, row, "", tc, bg, sz, ha, mono)
-    f_c(2, row, "", tc, bg, sz, ha, mono)
+f_wide(int row, string txt, color tc, color bg, string sz, string ha) =>
+    f_c(0, row, txt, tc, bg, sz, ha)
+    f_c(1, row, "", tc, bg, sz, ha)
+    f_c(2, row, "", tc, bg, sz, ha)
     table.merge_cells(tbl, 0, row, 2, row)
 
 f_px(float k) =>
     // chart price (and the option strike when converted)
-    str.tostring(k * ratio, format.mintick) + (ratio != 1 ? "  (" + str.tostring(k, "0.##") + ")" : "")
+    str.tostring(k * ratio, format.mintick) + (ratio != 1 ? " (" + str.tostring(k, "0.##") + ")" : "")
 
-// level line + label; lines run from the heatmap start to the end of the profile
-f_level(float k, string name, color col, string sty, int w, int xL, int xR) =>
+// a level: draws its line and queues its label (labels are placed together later so they can share one column)
+f_lv(array<string> lN, array<float> lK, array<color> lC, array<int> lP, float k, string name, color col, string sty, int w, int pri, int xA, int xB) =>
     if not na(k)
-        y = k * ratio
-        line.new(xL, y, xR, y, color = col, width = w, style = sty)
-        label.new(xL, y, name + "  " + f_px(k), style = label.style_label_lower_left, color = color.new(col, 100), textcolor = col, size = lsz)
+        line.new(xA, k * ratio, xB, k * ratio, color = col, width = w, style = sty)
+        array.push(lN, name)
+        array.push(lK, k)
+        array.push(lC, col)
+        array.push(lP, pri)
 
 // ===================================================================================================================
 // Build on the last bar
@@ -251,12 +314,12 @@ if barstate.islast
         box.delete(array.get(box.all, 0))
     while array.size(polyline.all) > 0
         polyline.delete(array.get(polyline.all, 0))
-    if panel != "Off"
-        tbl := table.new(tpos, 3, 40, bgcolor = c_bg, border_color = c_brd, border_width = 1, frame_color = c_brd, frame_width = 1)
+    if show_tab
+        tbl := table.new(tpos, 3, 45, bgcolor = c_bg, border_color = c_brd, border_width = 1, frame_color = c_brd, frame_width = 1)
 
     if not timeframe.isintraday
-        if panel != "Off"
-            f_wide(0, "GEX Dashboard: use an intraday chart", c_txt, c_bg, tsz, text.align_left, false)
+        if show_tab
+            f_wide(0, "GEX Dashboard: use an intraday chart", c_txt, c_bg, tsz, text.align_left)
     else
         S = undPx
         // ---- expiries ----
@@ -529,32 +592,61 @@ if barstate.islast
                 zoneTxt := "at / below put wall P1"
                 zoneCol := c_neg
 
+
         // ===============================================================================================================
         // Draw
         // ===============================================================================================================
+        hasSkew = show_skew and array.size(skV) >= 4
         xL = bar_index - heat_bars
         x0 = bar_index + gap_bars
         xR = x0 + (show_prof ? prof_w : 0)
+        sx0 = xR + skew_gap
+        xS = hasSkew ? sx0 + skew_w : xR
+        xLab = xS + 2
+        lnA = ln_from == "Last bar" ? bar_index : xL
+        lnB = show_lbl and lbl_side == "Right" ? xLab : xR
         half = step * ratio * 0.5
+        expoTag = expo == "Vanna (VEX)" ? "VEX" : expo == "Charm (CEX)" ? "CEX" : expo == "Delta (DEX)" ? "DEX" : "GEX"
 
-        // heatmap: one band per strike, shade by size of the selected exposure (net)
+        // ---- heatmap: soft bands per strike, brightness by the size of the selected exposure ----
         if show_heat
             hmax = 0.0
             for i = 0 to m - 1
                 hmax := math.max(hmax, math.abs(array.get(shC, i) + array.get(shP, i)))
             if hmax > 0
+                nSeg = heat_fade ? 4 : 1
+                segLen = math.max(int((bar_index - xL) / nSeg), 1)
                 for i = 0 to m - 1
                     v = array.get(shC, i) + array.get(shP, i)
                     if v != 0
                         y = array.get(ks, i) * ratio
-                        tr = int(math.round(94 - 62 * math.sqrt(math.abs(v) / hmax)))
-                        box.new(xL, y + half, bar_index, y - half, bgcolor = color.new(v >= 0 ? c_pos : c_neg, tr), border_color = color.new(v >= 0 ? c_pos : c_neg, math.min(tr + 4, 100)), border_width = 1)
+                        rel = math.abs(v) / hmax
+                        op = heat_max * math.pow(rel, heat_con)
+                        col = v >= 0 ? c_hpos : c_hneg
+                        if op >= 1
+                            for s = 0 to nSeg - 1
+                                xa = xL + s * segLen
+                                xb = s == nSeg - 1 ? bar_index : xa + segLen
+                                o = op * (heat_fade ? 0.3 + 0.7 * (s + 1) / nSeg : 1.0)
+                                if heat_soft
+                                    box.new(xa, y + half, xb, y + half * 0.45, bgcolor = color.new(col, int(math.round(100 - o * 0.45))), border_color = na)
+                                    box.new(xa, y + half * 0.45, xb, y - half * 0.45, bgcolor = color.new(col, int(math.round(100 - o))), border_color = na)
+                                    box.new(xa, y - half * 0.45, xb, y - half, bgcolor = color.new(col, int(math.round(100 - o * 0.45))), border_color = na)
+                                else
+                                    box.new(xa, y + half, xb, y - half, bgcolor = color.new(col, int(math.round(100 - o))), border_color = na)
+                        if heat_glow and rel * 100 >= glow_min
+                            line.new(xL, y, bar_index, y, color = color.new(col, 80), width = 6)
+                            line.new(xL, y, bar_index, y, color = color.new(col, 15), width = 1)
 
-        // transition zone band
-        if show_tr and not na(pTr) and not na(cTr)
-            box.new(xL, cTr * ratio, xR, pTr * ratio, bgcolor = color.new(c_flip, 92), border_color = color.new(c_flip, 70), border_style = line.style_dotted)
+        // ---- transition zone shading ----
+        if show_trb and not na(pTr) and not na(cTr)
+            box.new(lnA, cTr * ratio, xR, pTr * ratio, bgcolor = color.new(c_flip, 90), border_color = na)
 
-        // profile
+        // ---- profile ----
+        array<string> lN = array.new<string>()
+        array<float> lK = array.new<float>()
+        array<color> lC = array.new<color>()
+        array<int> lP = array.new<int>()
         if show_prof
             pmax = 0.0
             for i = 0 to m - 1
@@ -562,7 +654,8 @@ if barstate.islast
                     pmax := math.max(pmax, math.abs(array.get(shC, i) + array.get(shP, i)))
                 else
                     pmax := math.max(pmax, math.max(math.abs(array.get(shC, i)), math.abs(array.get(shP, i))))
-            line.new(x0, (kLo - step) * ratio, x0, (kHi + step) * ratio, color = color.new(c_dim, 60), width = 1)
+            if show_axis
+                line.new(x0, (kLo - step) * ratio, x0, (kHi + step) * ratio, color = color.new(c_dex, 50), width = 1)
             if pmax > 0
                 for i = 0 to m - 1
                     y = array.get(ks, i) * ratio
@@ -570,17 +663,17 @@ if barstate.islast
                         v = array.get(shC, i) + array.get(shP, i)
                         len = int(math.round(math.abs(v) / pmax * prof_w))
                         if len > 0
-                            box.new(x0, y + half * 0.7, x0 + len, y - half * 0.7, bgcolor = color.new(v >= 0 ? c_pos : c_neg, 25), border_color = na)
+                            box.new(x0, y + half * 0.7, x0 + len, y - half * 0.7, bgcolor = color.new(v >= 0 ? c_hpos : c_hneg, 100 - prof_op), border_color = na)
                     else
                         vc = array.get(shC, i)
                         vp = array.get(shP, i)
                         lc = int(math.round(math.abs(vc) / pmax * prof_w))
                         lp = int(math.round(math.abs(vp) / pmax * prof_w))
                         if lc > 0
-                            box.new(x0, y + half * 0.8, x0 + lc, y + half * 0.05, bgcolor = color.new(vc >= 0 ? c_pos : c_neg, 25), border_color = na)
+                            box.new(x0, y + half * 0.8, x0 + lc, y + half * 0.05, bgcolor = color.new(vc >= 0 ? c_hpos : c_hneg, 100 - prof_op), border_color = na)
                         if lp > 0
-                            box.new(x0, y - half * 0.05, x0 + lp, y - half * 0.8, bgcolor = color.new(vp >= 0 ? c_pos : c_neg, 45), border_color = na)
-                if top_n > 0
+                            box.new(x0, y - half * 0.05, x0 + lp, y - half * 0.8, bgcolor = color.new(vp >= 0 ? c_hpos : c_hneg, math.min(100, 100 - prof_op + 20)), border_color = na)
+                if top_n > 0 and show_lbl
                     array<float> aN = array.new<float>()
                     for i = 0 to m - 1
                         array.push(aN, math.abs(array.get(shC, i) + array.get(shP, i)))
@@ -589,12 +682,13 @@ if barstate.islast
                         i = array.get(ord, r)
                         v = array.get(shC, i) + array.get(shP, i)
                         if v != 0
-                            label.new(x0 + prof_w, array.get(ks, i) * ratio, f_kstr(array.get(ks, i)) + "  " + f_money(v), style = label.style_label_left,
-                                 color = color.new(v >= 0 ? c_pos : c_neg, 80), textcolor = c_txt, size = size.tiny)
+                            array.push(lN, expoTag + " " + f_money(v))
+                            array.push(lK, array.get(ks, i))
+                            array.push(lC, v >= 0 ? c_hpos : c_hneg)
+                            array.push(lP, 90)
 
-        // IV skew curve: implied volatility (x) against strike (y), beside the profile
-        if show_skew and array.size(skV) >= 4
-            sx0 = xR + (top_n > 0 and show_prof ? 22 : 4)
+        // ---- IV skew: implied volatility (x) against strike (y) ----
+        if hasSkew
             ivMin = array.min(skV)
             ivMax = array.max(skV)
             rng = math.max(ivMax - ivMin, 1e-6)
@@ -602,118 +696,148 @@ if barstate.islast
             for j = 0 to array.size(skV) - 1
                 xs = sx0 + int(math.round((array.get(skV, j) - ivMin) / rng * skew_w))
                 array.push(pts, chart.point.from_index(xs, array.get(skK, j) * ratio))
-            polyline.new(pts, curved = true, line_color = c_skew, line_width = 2)
-            line.new(sx0, array.get(skK, 0) * ratio, sx0, array.get(skK, array.size(skK) - 1) * ratio, color = color.new(c_dim, 70), style = line.style_dotted)
-            label.new(sx0, array.get(skK, array.size(skK) - 1) * ratio, "0DTE IV skew  " + str.tostring(ivMin * 100, "0") + "–" + str.tostring(ivMax * 100, "0") + "%",
-                 style = label.style_label_lower_left, color = color.new(c_skew, 100), textcolor = c_skew, size = size.tiny)
-            if not na(atmIV)
-                xa = sx0 + int(math.round((atmIV - ivMin) / rng * skew_w))
-                label.new(xa, k0 * ratio, "• ATM " + str.tostring(atmIV * 100, "0.0") + "%", style = label.style_label_left, color = color.new(c_skew, 100), textcolor = c_skew, size = size.tiny)
-            lowK = array.get(skK, 0)
-            label.new(sx0 + int(math.round((array.get(skV, 0) - ivMin) / rng * skew_w)), lowK * ratio, str.tostring(array.get(skV, 0) * 100, "0") + "%",
-                 style = label.style_label_upper_left, color = color.new(c_skew, 100), textcolor = color.new(c_skew, 30), size = size.tiny)
+            polyline.new(pts, curved = true, line_color = c_skew, line_width = skew_lw)
+            line.new(sx0, array.get(skK, 0) * ratio, sx0, array.get(skK, array.size(skK) - 1) * ratio, color = color.new(c_skew, 70), style = line.style_dotted)
+            if skew_lbl
+                label.new(sx0, array.get(skK, array.size(skK) - 1) * ratio, "0DTE IV skew " + str.tostring(ivMin * 100, "0") + "–" + str.tostring(ivMax * 100, "0") + "%",
+                     style = label.style_label_down, color = lbl_bg ? color.new(c_skew, 100 - lbl_op) : color.new(c_skew, 100), textcolor = c_ltxt, size = lsz)
+                if not na(atmIV)
+                    xa = sx0 + int(math.round((atmIV - ivMin) / rng * skew_w))
+                    label.new(xa, k0 * ratio, "ATM " + str.tostring(atmIV * 100, "0.0") + "%", style = label.style_label_right,
+                         color = lbl_bg ? color.new(c_skew, 100 - lbl_op) : color.new(c_skew, 100), textcolor = c_ltxt, size = lsz)
 
-        // levels
+        // ---- levels (priority decides the label colour when levels share a price) ----
         if show_em and not na(straddle)
             for mlt in (em_half ? array.from(0.5, 1.0, 1.5) : array.from(1.0))
                 for sg in array.from(1.0, -1.0)
-                    f_level(S + sg * mlt * straddle, "EM " + (sg > 0 ? "+" : "−") + (mlt == 1.0 ? "" : str.tostring(mlt, "0.0") + "x"), color.new(c_em, mlt == 1.0 ? 0 : 40),
-                         line.style_dashed, 1, xL, xR)
+                    f_lv(lN, lK, lC, lP, S + sg * mlt * straddle, "EM" + (sg > 0 ? "+" : "−") + (mlt == 1.0 ? "" : str.tostring(mlt, "0.0") + "x"),
+                         color.new(c_em, mlt == 1.0 ? 0 : 40), line.style_dashed, w_other, 60, lnA, lnB)
         if show_tr and not na(pTr)
-            f_level(pTr, "pTrans", color.new(c_flip, 30), line.style_dotted, 1, xL, xR)
-            f_level(cTr, "cTrans", color.new(c_flip, 30), line.style_dotted, 1, xL, xR)
+            f_lv(lN, lK, lC, lP, pTr, "pTrans", c_flip, sOther, w_other, 30, lnA, lnB)
+            f_lv(lN, lK, lC, lP, cTr, "cTrans", c_flip, sOther, w_other, 30, lnA, lnB)
         if show_hvl and not na(flip)
-            f_level(flip, "HVL", c_flip, line.style_dashed, 2, xL, xR)
+            f_lv(lN, lK, lC, lP, flip, "HVL", c_flip, sHvl, w_main, 5, lnA, lnB)
         if show_wall
             for r = 0 to math.min(n_walls, array.size(cW)) - 1
-                f_level(array.get(cW, r), "C" + str.tostring(r + 1), color.new(c_pos, r == 0 ? 0 : 35), r == 0 ? line.style_solid : line.style_dotted, r == 0 ? 2 : 1, xL, xR)
+                f_lv(lN, lK, lC, lP, array.get(cW, r), "C" + str.tostring(r + 1), color.new(c_cw, r == 0 ? 0 : 35), r == 0 ? sMain : sOther, r == 0 ? w_main : w_other, 10 + r, lnA, lnB)
             for r = 0 to math.min(n_walls, array.size(pW)) - 1
-                f_level(array.get(pW, r), "P" + str.tostring(r + 1), color.new(c_neg, r == 0 ? 0 : 35), r == 0 ? line.style_solid : line.style_dotted, r == 0 ? 2 : 1, xL, xR)
+                f_lv(lN, lK, lC, lP, array.get(pW, r), "P" + str.tostring(r + 1), color.new(c_pw, r == 0 ? 0 : 35), r == 0 ? sMain : sOther, r == 0 ? w_main : w_other, 10 + r, lnA, lnB)
         if show_abs and not na(absK)
-            f_level(absK, "Abs γ", c_abs, line.style_dotted, 1, xL, xR)
+            f_lv(lN, lK, lC, lP, absK, "Abs γ", c_abs, sOther, w_other, 20, lnA, lnB)
         if show_dex
-            f_level(dPlus, "D+", c_dex, line.style_dotted, 1, xL, xR)
-            f_level(dMinus, "D−", c_dex, line.style_dotted, 1, xL, xR)
+            f_lv(lN, lK, lC, lP, dPlus, "D+", c_dex, sOther, w_other, 70, lnA, lnB)
+            f_lv(lN, lK, lC, lP, dMinus, "D−", c_dex, sOther, w_other, 70, lnA, lnB)
         if show_vc
-            f_level(vK, "Vanna", c_dex, line.style_dotted, 1, xL, xR)
-            f_level(cK, "Charm", c_dex, line.style_dotted, 1, xL, xR)
+            f_lv(lN, lK, lC, lP, vK, "Vanna", c_dex, sOther, w_other, 75, lnA, lnB)
+            f_lv(lN, lK, lC, lP, cK, "Charm", c_dex, sOther, w_other, 75, lnA, lnB)
         if show_nx and n1 > 0
-            f_level(nxC, "Next C1", color.new(c_pos, 45), line.style_dashed, 1, xL, xR)
-            f_level(nxP, "Next P1", color.new(c_neg, 45), line.style_dashed, 1, xL, xR)
+            f_lv(lN, lK, lC, lP, nxC, "Next C1", color.new(c_cw, 45), line.style_dashed, w_other, 40, lnA, lnB)
+            f_lv(lN, lK, lC, lP, nxP, "Next P1", color.new(c_pw, 45), line.style_dashed, w_other, 40, lnA, lnB)
+
+        // ---- labels: one column, levels at the same price share a label ----
+        if show_lbl and array.size(lK) > 0
+            ordL = array.sort_indices(lK, order.descending)
+            nL = array.size(ordL)
+            int j = 0
+            while j < nL
+                q = array.get(ordL, j)
+                kq = array.get(lK, q)
+                txt = array.get(lN, q)
+                col = array.get(lC, q)
+                pri = array.get(lP, q)
+                int j2 = j + 1
+                if lbl_merge
+                    while j2 < nL and math.abs(array.get(lK, array.get(ordL, j2)) - kq) < step * 0.25
+                        q2 = array.get(ordL, j2)
+                        txt += " · " + array.get(lN, q2)
+                        if array.get(lP, q2) < pri
+                            pri := array.get(lP, q2)
+                            col := array.get(lC, q2)
+                        j2 += 1
+                txt += lbl_px ? "  " + f_px(kq) : ""
+                right = lbl_side == "Right"
+                label.new(right ? xLab : lnA, kq * ratio, txt, style = right ? label.style_label_left : label.style_label_right,
+                     color = lbl_bg ? color.new(col, 100 - lbl_op) : color.new(col, 100), textcolor = c_ltxt, size = lsz)
+                j := j2
 
         // ===============================================================================================================
         // Panel
         // ===============================================================================================================
-        if panel != "Off"
+        if show_tab
             nyMin = hour(timenow, "America/New_York") * 60 + minute(timenow, "America/New_York")
             dwn = dayofweek(timenow, "America/New_York")
             mktOpen = dwn != dayofweek.saturday and dwn != dayofweek.sunday and nyMin >= 570 and nyMin < 960
             int r = 0
-            f_c(0, r, "GEX · VEX · CEX", c_txt, c_bg, tsz, text.align_left, true)
-            f_c(1, r, "", c_txt, c_bg, tsz, text.align_left, true)
-            table.merge_cells(tbl, 0, r, 1, r)
-            f_c(2, r, used == 0 ? "● NO DATA" : mktOpen ? "● LIVE" : "● CLOSED", used == 0 ? c_sell : mktOpen ? c_buy : c_flip, c_bg, tsz, text.align_right, true)
-            r += 1
-            f_c(0, r, root + "  " + str.tostring(S, "0.00") + (ratio != 1 ? "   " + syminfo.ticker + " " + str.tostring(close, format.mintick) : ""), c_txt, c_card, tbig, text.align_left, false)
-            f_c(1, r, "", c_txt, c_card, tsz, text.align_left, false)
-            table.merge_cells(tbl, 0, r, 1, r)
-            f_c(2, r, "0DTE " + ymd0 + "\n" + f_dur(minsLeft) + " to close", c_dim, c_card, tsz, text.align_right, true)
-            r += 1
-            f_wide(r, "DEALER HEDGING PRESSURE", c_dim, c_bg, tsz, text.align_left, false)
-            r += 1
-            pos = int(math.round((bias + 1) / 2 * 20))
-            gauge = ""
-            for j = 0 to 20
-                gauge += j == pos ? "◆" : j == 10 ? "┃" : "━"
-            bLbl = math.abs(bias) < 0.15 ? "BALANCED" : (bias > 0 ? (math.abs(bias) < 0.5 ? "LEAN BUY" : "BUY") : (math.abs(bias) < 0.5 ? "LEAN SELL" : "SELL"))
-            bCol = math.abs(bias) < 0.15 ? c_txt : bias > 0 ? c_buy : c_sell
-            f_wide(r, "SELL  " + gauge + "  BUY", bCol, c_bg, tsz, text.align_center, true)
-            r += 1
-            f_wide(r, "NET · " + bLbl + " " + (bias >= 0 ? "+" : "−") + str.tostring(math.abs(bias) * 100, "0") + "%   charm " + f_money(charmFlow) + " · vanna " + f_money(vannaFlow),
-                 bCol, c_bg, tsz, text.align_center, true)
-            r += 1
-            f_c(0, r, "GAMMA", c_dim, c_card, tsz, text.align_left, false)
-            f_c(1, r, "VANNA", c_dim, c_card, tsz, text.align_left, false)
-            f_c(2, r, "CHARM", c_dim, c_card, tsz, text.align_left, false)
-            r += 1
-            f_c(0, r, totG >= 0 ? "Dampening" : "Amplifying", totG >= 0 ? c_pos : c_neg, c_card, tbig, text.align_left, false)
-            vState = math.abs(ivChg) < 0.05 or vannaFlow == 0 ? "Neutral" : vannaFlow > 0 ? "Buy pressure" : "Sell pressure"
-            f_c(1, r, vState, vState == "Neutral" ? c_txt : vannaFlow > 0 ? c_buy : c_sell, c_card, tbig, text.align_left, false)
-            cState = charmFlow == 0 ? "Neutral" : charmFlow > 0 ? "Buy pressure" : "Sell pressure"
-            f_c(2, r, cState, charmFlow == 0 ? c_txt : charmFlow > 0 ? c_buy : c_sell, c_card, tbig, text.align_left, false)
-            r += 1
-            f_c(0, r, "GEX " + f_money(totG), c_txt, c_card, tsz, text.align_left, true)
-            f_c(1, r, "VEX " + f_money(totV), c_txt, c_card, tsz, text.align_left, true)
-            f_c(2, r, "CEX " + f_money(totC), c_txt, c_card, tsz, text.align_left, true)
-            r += 1
-            gDet = na(flip) ? "no HVL in range" : "spot " + (S >= flip ? "+" : "−") + str.tostring(math.abs(S - flip) * ratio, format.mintick) + " vs HVL"
-            vDet = na(vixNow) ? volName + " n/a" : volName + " " + (ivChg >= 0 ? "+" : "−") + str.tostring(math.abs(ivChg), "0.00") + (ivChg < 0 ? " · IV falling" : ivChg > 0 ? " · IV rising" : "")
-            f_c(0, r, gDet, c_dim, c_card, tsz, text.align_left, false)
-            f_c(1, r, vDet, c_dim, c_card, tsz, text.align_left, false)
-            f_c(2, r, "to close " + f_money(charmFlow), c_dim, c_card, tsz, text.align_left, false)
-            r += 1
-            if panel == "Full"
-                f_wide(r, "ZONE · " + zone + "\n" + zoneTxt, zoneCol, c_bg, tsz, text.align_left, false)
+            if t_head
+                f_c(0, r, "GEX · VEX · CEX", c_txt, c_bg, tsz, text.align_left)
+                f_c(1, r, "", c_txt, c_bg, tsz, text.align_left)
+                table.merge_cells(tbl, 0, r, 1, r)
+                f_c(2, r, used == 0 ? "● NO DATA" : mktOpen ? "● LIVE" : "● CLOSED", used == 0 ? c_sDn : mktOpen ? c_sUp : c_sAmb, c_bg, tsz, text.align_right)
                 r += 1
-                f_c(0, r, "LEVEL", c_dim, c_bg, tsz, text.align_left, false)
-                f_c(1, r, "PRICE", c_dim, c_bg, tsz, text.align_left, false)
-                f_c(2, r, "FROM SPOT", c_dim, c_bg, tsz, text.align_right, false)
+                f_c(0, r, root + " " + str.tostring(S, "0.00") + (ratio != 1 ? "  " + syminfo.ticker + " " + str.tostring(close, format.mintick) : ""), c_txt, c_card, tbig, text.align_left)
+                f_c(1, r, "", c_txt, c_card, tsz, text.align_left)
+                table.merge_cells(tbl, 0, r, 1, r)
+                f_c(2, r, "0DTE " + ymd0 + "\n" + f_dur(minsLeft) + " to close", c_dim, c_card, tsz, text.align_right)
                 r += 1
-                // ladder of levels, highest first, with spot in its place
+            if t_gauge
+                pos = int(math.round((bias + 1) / 2 * 20))
+                gauge = ""
+                for j = 0 to 20
+                    gauge += j == pos ? "◆" : j == 10 ? "┃" : "━"
+                bLbl = math.abs(bias) < 0.15 ? "BALANCED" : (bias > 0 ? (math.abs(bias) < 0.5 ? "LEAN BUY" : "BUY") : (math.abs(bias) < 0.5 ? "LEAN SELL" : "SELL"))
+                bCol = math.abs(bias) < 0.15 ? c_txt : bias > 0 ? c_sUp : c_sDn
+                f_wide(r, "DEALER HEDGING PRESSURE", c_dim, c_bg, tsz, text.align_left)
+                r += 1
+                f_wide(r, "SELL " + gauge + " BUY", bCol, c_bg, tsz, text.align_center)
+                r += 1
+                f_wide(r, "NET " + bLbl + " " + (bias >= 0 ? "+" : "−") + str.tostring(math.abs(bias) * 100, "0") + "% · charm " + f_money(charmFlow) + " · vanna " + f_money(vannaFlow),
+                     c_txt, c_bg, tsz, text.align_center)
+                r += 1
+            if t_cards
+                f_c(0, r, "GAMMA", c_dim, c_card, tsz, text.align_left)
+                f_c(1, r, "VANNA", c_dim, c_card, tsz, text.align_left)
+                f_c(2, r, "CHARM", c_dim, c_card, tsz, text.align_left)
+                r += 1
+                vState = math.abs(ivChg) < 0.05 or vannaFlow == 0 ? "Neutral" : vannaFlow > 0 ? "Buy pressure" : "Sell pressure"
+                cState = charmFlow == 0 ? "Neutral" : charmFlow > 0 ? "Buy pressure" : "Sell pressure"
+                f_c(0, r, totG >= 0 ? "Dampening" : "Amplifying", totG >= 0 ? c_sPos : c_sNeg, c_card, tbig, text.align_left)
+                f_c(1, r, vState, vState == "Neutral" ? c_txt : vannaFlow > 0 ? c_sUp : c_sDn, c_card, tbig, text.align_left)
+                f_c(2, r, cState, charmFlow == 0 ? c_txt : charmFlow > 0 ? c_sUp : c_sDn, c_card, tbig, text.align_left)
+                r += 1
+                f_c(0, r, "GEX " + f_money(totG), c_txt, c_card, tsz, text.align_left)
+                f_c(1, r, "VEX " + f_money(totV), c_txt, c_card, tsz, text.align_left)
+                f_c(2, r, "CEX " + f_money(totC), c_txt, c_card, tsz, text.align_left)
+                r += 1
+                gDet = na(flip) ? "no HVL in range" : "spot " + (S >= flip ? "+" : "−") + str.tostring(math.abs(S - flip) * ratio, format.mintick) + " vs HVL"
+                vDet = na(vixNow) ? volName + " n/a" : volName + " " + (ivChg >= 0 ? "+" : "−") + str.tostring(math.abs(ivChg), "0.00") + (ivChg < 0 ? " IV falling" : ivChg > 0 ? " IV rising" : "")
+                f_c(0, r, gDet, c_dim, c_card, tsz, text.align_left)
+                f_c(1, r, vDet, c_dim, c_card, tsz, text.align_left)
+                f_c(2, r, "to close " + f_money(charmFlow), c_dim, c_card, tsz, text.align_left)
+                r += 1
+            if t_zone
+                zc = zoneCol == c_pos ? c_sPos : zoneCol == c_neg ? c_sNeg : zoneCol == c_flip ? c_sAmb : c_txt
+                f_wide(r, "ZONE · " + zone + "\n" + zoneTxt, zc, c_bg, tsz, text.align_left)
+                r += 1
+            if t_ladder
+                f_c(0, r, "LEVEL", c_dim, c_bg, tsz, text.align_left)
+                f_c(1, r, "PRICE", c_dim, c_bg, tsz, text.align_left)
+                f_c(2, r, "FROM SPOT", c_dim, c_bg, tsz, text.align_right)
+                r += 1
+                // every level, highest first, with spot in its place
                 array<string> nm = array.new<string>()
                 array<float> kv = array.new<float>()
                 array<color> kc = array.new<color>()
                 array.push(nm, "▶ spot")
                 array.push(kv, S)
-                array.push(kc, c_txt)
+                array.push(kc, na)
                 for j = 0 to math.min(n_walls, array.size(cW)) - 1
-                    array.push(nm, "C" + str.tostring(j + 1) + "  " + f_money(array.get(cWv, j)))
+                    array.push(nm, "C" + str.tostring(j + 1) + " " + f_money(array.get(cWv, j)))
                     array.push(kv, array.get(cW, j))
-                    array.push(kc, c_pos)
+                    array.push(kc, c_cw)
                 for j = 0 to math.min(n_walls, array.size(pW)) - 1
-                    array.push(nm, "P" + str.tostring(j + 1) + "  " + f_money(array.get(pWv, j)))
+                    array.push(nm, "P" + str.tostring(j + 1) + " " + f_money(array.get(pWv, j)))
                     array.push(kv, array.get(pW, j))
-                    array.push(kc, c_neg)
+                    array.push(kc, c_pw)
                 if not na(flip)
                     array.push(nm, "HVL")
                     array.push(kv, flip)
@@ -739,33 +863,34 @@ if barstate.islast
                         array.push(kv, dMinus)
                         array.push(kc, c_dex)
                 if show_em and not na(straddle)
-                    array.push(nm, "EM +")
+                    array.push(nm, "EM+")
                     array.push(kv, S + straddle)
                     array.push(kc, c_em)
-                    array.push(nm, "EM −")
+                    array.push(nm, "EM−")
                     array.push(kv, S - straddle)
                     array.push(kc, c_em)
                 if show_nx and n1 > 0
                     if not na(nxC)
                         array.push(nm, "Next C1")
                         array.push(kv, nxC)
-                        array.push(kc, color.new(c_pos, 35))
+                        array.push(kc, c_cw)
                     if not na(nxP)
                         array.push(nm, "Next P1")
                         array.push(kv, nxP)
-                        array.push(kc, color.new(c_neg, 35))
-                ordL = array.sort_indices(kv, order.descending)
-                for j = 0 to array.size(ordL) - 1
-                    if r < 38
-                        q = array.get(ordL, j)
+                        array.push(kc, c_pw)
+                ordT = array.sort_indices(kv, order.descending)
+                for j = 0 to array.size(ordT) - 1
+                    if r < 43
+                        q = array.get(ordT, j)
                         k = array.get(kv, q)
                         isSpot = array.get(nm, q) == "▶ spot"
-                        bgc = isSpot ? c_card : c_bg
-                        f_c(0, r, array.get(nm, q), array.get(kc, q), bgc, tsz, text.align_left, true)
-                        f_c(1, r, isSpot ? str.tostring(close, format.mintick) : f_px(k), array.get(kc, q), bgc, tsz, text.align_left, true)
+                        bgc = isSpot ? c_card : tab_tint ? color.new(array.get(kc, q), thD ? 75 : 82) : c_bg
+                        f_c(0, r, array.get(nm, q), c_txt, bgc, tsz, text.align_left)
+                        f_c(1, r, isSpot ? str.tostring(close, format.mintick) : f_px(k), c_txt, bgc, tsz, text.align_left)
                         d = (k - S) * ratio
-                        f_c(2, r, isSpot ? "" : (d >= 0 ? "+" : "−") + str.tostring(math.abs(d), format.mintick), c_dim, bgc, tsz, text.align_right, true)
+                        f_c(2, r, isSpot ? "" : (d >= 0 ? "+" : "−") + str.tostring(math.abs(d), format.mintick), c_txt, bgc, tsz, text.align_right)
                         r += 1
-            f_wide(r, "OPRA · " + str.tostring(used) + "/" + str.tostring(asked) + " contracts · vol " + str.tostring(totVol, "#,###") + " · " + prof_mode +
-                 (atmIV > 0 ? " · ATM IV " + str.tostring(atmIV * 100, "0.0") + "%" : "") + "\nsize = today's volume · assumes dealers long calls, short puts",
-                 c_dim, c_bg, size.tiny, text.align_left, false)
+            if t_foot
+                f_wide(r, "OPRA " + str.tostring(used) + "/" + str.tostring(asked) + " contracts · vol " + str.tostring(totVol, "#,###") + " · " + prof_mode +
+                     (atmIV > 0 ? " · ATM IV " + str.tostring(atmIV * 100, "0.0") + "%" : "") + "\nsize = today's volume · assumes dealers long calls, short puts",
+                     c_dim, c_bg, size.tiny, text.align_left)
