@@ -8,8 +8,11 @@ indicator("GEX Dashboard", shorttitle = "GEX Dash", overlay = true, max_lines_co
 // for a chosen expiry (0DTE by default, or next day / this Friday / monthly / a custom date) plus the expiry after it,
 // with structural levels, a strike heatmap, an exposure profile and the implied-volatility skew.
 // - For each contract: implied volatility from its last price (Black-Scholes, time to 16:00 New York), then its Greeks.
-// - Size = today's volume. TradingView has no open interest for options, so this is a volume-weighted view of where
-//   today's positioning is being built. Volume does not say who bought or sold.
+// - Daily snapshot (default): like open-interest GEX services, positions and prices are taken once, at the prior close,
+//   and the profile and levels stay fixed all session (also in bar replay). TradingView has no open interest for
+//   options, so positions = each contract's volume over its last N sessions (an open-interest proxy).
+//   Live mode instead uses today's running volume and the live price, so it changes on every bar.
+//   Volume does not say who bought or sold.
 // - Sign convention (an assumption, as used by most GEX tools): dealers are long the calls and short the puts.
 // - Exposures: GEX = gamma x size x 100 x spot^2 x 1% ($ of delta per 1% move). VEX = vanna x size x 100 x spot x 1%
 //   ($ of delta per 1 vol point). CEX = charm x size x 100 x spot / 365 ($ of delta per day that passes).
@@ -37,6 +40,10 @@ step_in   = input.float(0, "Strike spacing (0 = auto)", minval = 0, step = 0.5, 
 exp_sel   = input.string("0DTE", "Expiry", options = ["0DTE", "Next trading day", "This week's Friday", "Monthly (3rd Friday)", "Custom date"], group = g_U,
      tooltip = "0DTE: today's expiry, or the next session's after 16:15 New York and at weekends. A Friday or monthly date that falls on a market holiday has no contracts: use Custom date.")
 exp_cust  = input.string("", "Custom date (YYMMDD)", group = g_U)
+calc_mode = input.string("Daily snapshot (prior close)", "Calculation", options = ["Daily snapshot (prior close)", "Live (today's volume and price)"], group = g_U,
+     tooltip = "Daily snapshot: positions and option prices from the prior close, priced at the prior close. Levels and profile stay fixed all session, like open-interest GEX services, and bar replay shows what was known that morning. Live: today's running volume and the live price; it changes on every bar, and in bar replay it can see the rest of the day.")
+oi_len    = input.int(10, "Snapshot: positions = volume of the last N sessions", minval = 1, maxval = 30, group = g_U,
+     tooltip = "Open-interest proxy: contracts that traded heavily over the last few sessions are where positions are likely to be open. A 0DTE contract only has a few sessions of history.")
 ratio_len = input.int(30, "Futures / ETF ratio smoothing (bars)", minval = 1, maxval = 500, group = g_U,
      tooltip = "NQ / ES charts: levels are converted with NQ ÷ QQQ (ES ÷ SPY), averaged over bars where both traded. It is frozen while the ETF is closed, so levels do not move with the futures price.")
 min_px    = input.float(0.05, "Ignore option prices below (for the IV skew)", minval = 0, step = 0.01, group = g_U,
@@ -237,7 +244,10 @@ f_greeks(float S, float K, float T, float sig, bool call) =>
     [nd / (S * sq), -nd * d2 / sig, nd * d2 / (2 * T), call ? f_ncdf(d1) : f_ncdf(d1) - 1]
 
 // the underlying's latest daily session (bar open time)
-[undDayT, uDC, uDC1, uDO] = request.security(undSymbol, "D", [time, close, close[1], open], lookahead = barmerge.lookahead_on)
+snap = calc_mode == "Daily snapshot (prior close)"
+// the script's clock: the bar's close time, or the real clock when that is earlier (so bar replay uses replay time)
+nowT = math.min(timenow, nz(time_close, timenow))
+[undDayT, uDC, uDC1, uDO, uPrevT] = request.security(undSymbol, "D", [time, close, close[1], open, time[1]], lookahead = barmerge.lookahead_on)
 [vixNow, vixPrev] = request.security(volSym, "D", [close, close[1]], ignore_invalid_symbol = true, lookahead = barmerge.lookahead_on)
 [undPx, uT] = request.security(undSymbol, timeframe.period, [close, time], ignore_invalid_symbol = true)
 
@@ -247,12 +257,27 @@ var float aS = na
 var int aT = na
 if barstate.islastconfirmedhistory
     aS := undPx
-    aT := timenow
+    aT := nowT
 
-// [last price, today's volume] of a contract; "fresh" = traded on the underlying's latest session (works at weekends)
-f_opt(string sym) =>
-    [c, v, t] = request.security(sym, "D", [close, volume, time], ignore_invalid_symbol = true, lookahead = barmerge.lookahead_on)
-    ok = not na(c) and not na(t) and t >= undDayT - 12 * 3600000
+// daily values of a contract: latest and previous session's close, time and volume summed over oi_len sessions
+f_snapvals(int n) =>
+    float s0 = 0.0
+    float s1 = 0.0
+    for j = 0 to n - 1
+        s0 += nz(volume[j])
+        s1 += nz(volume[j + 1])
+    [close, s0, time, close[1], s1, time[1], volume]
+
+// [price, size] of a contract. Snapshot: from the snapshot session (prevDay = the session before the latest one),
+// size = volume over the last oi_len sessions. Live: latest price and today's volume.
+// "fresh" = the contract traded in that session (works at weekends).
+f_opt(string sym, bool prevDay) =>
+    [c0, s0, t0, c1, s1, t1, v0] = request.security(sym, "D", f_snapvals(oi_len), ignore_invalid_symbol = true, lookahead = barmerge.lookahead_on)
+    c = snap and prevDay ? c1 : c0
+    v = snap ? (prevDay ? s1 : s0) : v0
+    t = snap and prevDay ? t1 : t0
+    ref = snap and prevDay ? uPrevT : undDayT
+    ok = not na(c) and not na(t) and not na(ref) and t >= ref - 12 * 3600000
     [ok ? c : na, ok ? v : na]
 
 f_money(float x) =>
@@ -367,7 +392,7 @@ if barstate.islast or barstate.islastconfirmedhistory
     else
         S = undPx
         // ---- expiries ----
-        tA = na(aT) ? timenow : aT
+        tA = na(aT) ? nowT : aT
         sA = na(aS) ? S : aS
         base = f_expiry(tA)
         int expT = base
@@ -381,18 +406,25 @@ if barstate.islast or barstate.islastconfirmedhistory
         ymd0 = custom ? exp_cust : str.format_time(expT, "yyMMdd", "America/New_York")
         closeT0 = f_closeT(ymd0)
         // days to expiry (calendar) and a strike spacing that widens for later expiries
-        dteN = int(math.round((closeT0 - f_closeT(str.format_time(timenow, "yyMMdd", "America/New_York"))) / 86400000.0))
+        dteN = int(math.round((closeT0 - f_closeT(str.format_time(nowT, "yyMMdd", "America/New_York"))) / 86400000.0))
         dteA = (closeT0 - tA) / 86400000.0
         stp = step_in > 0 ? step_in : step * (dteA <= 1.5 ? 1 : dteA <= 8 ? 2 : 5)
         expTag = str.tostring(math.max(dteN, 0)) + "DTE"
         ymd1 = str.format_time(f_weekday(closeT0 + 86400000), "yyMMdd", "America/New_York")
         closeT1 = f_closeT(ymd1)
+        // snapshot: the session before the expiry's session has started -> price everything at its close
+        started = str.format_time(undDayT, "yyMMdd", "America/New_York") == str.format_time(base, "yyMMdd", "America/New_York")
+        snapPrev = started
+        float Sg = snap ? (snapPrev ? uDC1 : uDC) : S
+        Sg := na(Sg) ? S : Sg
+        snapT = snap ? f_closeT(str.format_time(snapPrev ? uPrevT : undDayT, "yyMMdd", "America/New_York")) : nowT
         // floor at 15 minutes so gamma does not explode into the bell
-        T0 = math.max(closeT0 - timenow, 15 * 60000) / (365.0 * 86400000)
-        T1 = math.max(closeT1 - timenow, 15 * 60000) / (365.0 * 86400000)
-        minsLeft = math.max(closeT0 - timenow, 0) / 60000.0
+        T0 = math.max(closeT0 - (snap ? snapT : nowT), 15 * 60000) / (365.0 * 86400000)
+        T1 = math.max(closeT1 - (snap ? snapT : nowT), 15 * 60000) / (365.0 * 86400000)
+        minsLeft = math.max(closeT0 - nowT, 0) / 60000.0
         // charm flow is measured to the next cash close, whatever the expiry
-        minsClose = math.max(f_closeT(str.format_time(f_expiry(timenow), "yyMMdd", "America/New_York")) - timenow, 0) / 60000.0
+        minsClose = math.max(f_closeT(str.format_time(f_expiry(nowT), "yyMMdd", "America/New_York")) - nowT, 0) / 60000.0
+        // the strike grid stays on the chart-load price in both modes, so it never asks for a contract that was not loaded
         k0 = math.round(sA / stp) * stp
         m = 2 * n0 + 1
         inc0 = prof_mode != "Next expiry only"
@@ -420,17 +452,17 @@ if barstate.islast or barstate.islastconfirmedhistory
                     float pp = na
                     float vp = na
                     if i >= 0
-                        [a1, b1] = f_opt(f_sym(ymd, true, k))
+                        [a1, b1] = f_opt(f_sym(ymd, true, k), snapPrev)
                         pc := a1
                         vc := b1
                         asked += 1
                     if i <= 0
-                        [a2, b2] = f_opt(f_sym(ymd, false, k))
+                        [a2, b2] = f_opt(f_sym(ymd, false, k), snapPrev)
                         pp := a2
                         vp := b2
                         asked += 1
-                    sc = f_iv(pc, S, k, T, true)
-                    sp = f_iv(pp, S, k, T, false)
+                    sc = f_iv(pc, Sg, k, T, true)
+                    sp = f_iv(pp, Sg, k, T, false)
                     // the side not requested borrows the other side's IV at that strike (its size is 0)
                     sc := na(sc) ? sp : sc
                     sp := na(sp) ? sc : sp
@@ -472,12 +504,12 @@ if barstate.islast or barstate.islastconfirmedhistory
                         sig = call ? array.get(ivC, idx) : array.get(ivP, idx)
                         v = call ? array.get(vlC, idx) : array.get(vlP, idx)
                         if not na(sig) and v > 0
-                            [gam, van, chm, dlt] = f_greeks(S, k, T, sig, call)
+                            [gam, van, chm, dlt] = f_greeks(Sg, k, T, sig, call)
                             sgn = call ? 1.0 : -1.0
-                            gex = sgn * gam * v * 100 * S * S * 0.01
-                            vex = sgn * van * 0.01 * v * 100 * S
-                            cex = sgn * chm / 365.0 * v * 100 * S
-                            dex = dlt * v * 100 * S
+                            gex = sgn * gam * v * 100 * Sg * Sg * 0.01
+                            vex = sgn * van * 0.01 * v * 100 * Sg
+                            cex = sgn * chm / 365.0 * v * 100 * Sg
+                            dex = dlt * v * 100 * Sg
                             if e == 1
                                 array.set(gX, i, array.get(gX, i) + gex)
                             if inc
@@ -602,11 +634,10 @@ if barstate.islast or barstate.islastconfirmedhistory
         if not na(array.get(ivC, a0)) or not na(array.get(ivP, a0))
             atmIV := na(array.get(ivC, a0)) ? array.get(ivP, a0) : na(array.get(ivP, a0)) ? array.get(ivC, a0) : 0.5 * (array.get(ivC, a0) + array.get(ivP, a0))
         // expected-move centre: prior close / today's open of the expiry session's underlying, or live
-        started = str.format_time(undDayT, "yyMMdd", "America/New_York") == str.format_time(base, "yyMMdd", "America/New_York")
         emC = em_ctr == "Live price" ? S : em_ctr == "Today's open" ? (started ? uDO : uDC) : (started ? uDC1 : uDC)
         emC := na(emC) ? S : emC
         if na(straddle) and not na(atmIV)
-            straddle := 0.8 * S * atmIV * math.sqrt(T0)
+            straddle := 0.8 * Sg * atmIV * math.sqrt(T0)
         array<float> skK = array.new<float>()
         array<float> skV = array.new<float>()
         for i = 0 to m - 1
@@ -830,15 +861,16 @@ if barstate.islast or barstate.islastconfirmedhistory
         // Panel
         // ===============================================================================================================
         if show_tab
-            nyMin = hour(timenow, "America/New_York") * 60 + minute(timenow, "America/New_York")
-            dwn = dayofweek(timenow, "America/New_York")
+            nyMin = hour(nowT, "America/New_York") * 60 + minute(nowT, "America/New_York")
+            dwn = dayofweek(nowT, "America/New_York")
             mktOpen = dwn != dayofweek.saturday and dwn != dayofweek.sunday and nyMin >= 570 and nyMin < 960
             int r = 0
             if t_head
                 f_c(0, r, "GEX · VEX · CEX", c_txt, c_bg, tsz, text.align_left)
                 f_c(1, r, "", c_txt, c_bg, tsz, text.align_left)
                 table.merge_cells(tbl, 0, r, 1, r)
-                f_c(2, r, used == 0 ? "● NO DATA" : mktOpen ? "● LIVE" : "● CLOSED", used == 0 ? c_sDn : mktOpen ? c_sUp : c_sAmb, c_bg, tsz, text.align_right)
+                f_c(2, r, used == 0 ? "● NO DATA" : snap ? "● SNAPSHOT " + str.format_time(snapT, "dd MMM", "America/New_York") + " close" : mktOpen ? "● LIVE" : "● CLOSED",
+                     used == 0 ? c_sDn : snap ? c_sPos : mktOpen ? c_sUp : c_sAmb, c_bg, tsz, text.align_right)
                 r += 1
                 f_c(0, r, root + " " + str.tostring(S, "0.00") + (ratio != 1 ? "  " + syminfo.ticker + " " + str.tostring(close, format.mintick) : ""), c_txt, c_card, tbig, text.align_left)
                 f_c(1, r, "", c_txt, c_card, tsz, text.align_left)
@@ -956,11 +988,11 @@ if barstate.islast or barstate.islastconfirmedhistory
                         d = (k - S) * ratio
                         f_c(2, r, isSpot ? "" : (d >= 0 ? "+" : "−") + str.tostring(math.abs(d), format.mintick), c_txt, bgc, tsz, text.align_right)
                         r += 1
-            liveYmd = str.format_time(f_expiry(timenow), "yyMMdd", "America/New_York")
-            if (exp_sel == "0DTE" and liveYmd != ymd0) or timenow > closeT0 or math.abs(S - k0) > (n0 - 2) * stp
+            liveYmd = str.format_time(f_expiry(nowT), "yyMMdd", "America/New_York")
+            if (exp_sel == "0DTE" and liveYmd != ymd0) or nowT > closeT0 or math.abs(S - k0) > (n0 - 2) * stp
                 f_wide(r, "⟳ Spot has moved away from the strike grid or the expiry has rolled.\nReload the chart (or change any input) to re-centre.", c_sDn, c_bg, tsz, text.align_left)
                 r += 1
             if t_foot
                 f_wide(r, "OPRA " + str.tostring(used) + "/" + str.tostring(asked) + " contracts · vol " + str.tostring(totVol, "#,###") + " · " + prof_mode +
-                     (atmIV > 0 ? " · ATM IV " + str.tostring(atmIV * 100, "0.0") + "%" : "") + "\nsize = today's volume · assumes dealers long calls, short puts",
+                     (atmIV > 0 ? " · ATM IV " + str.tostring(atmIV * 100, "0.0") + "%" : "") + "\nsize = " + (snap ? "volume of the last " + str.tostring(oi_len) + " sessions (open-interest proxy), priced at the " + str.format_time(snapT, "dd MMM", "America/New_York") + " close" : "today's volume, live price") + " · assumes dealers long calls, short puts",
                      c_dim, c_bg, size.tiny, text.align_left)
