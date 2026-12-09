@@ -212,6 +212,14 @@ undDayT = request.security(undSymbol, "D", time, lookahead = barmerge.lookahead_
 [vixNow, vixPrev] = request.security(volSym, "D", [close, close[1]], ignore_invalid_symbol = true, lookahead = barmerge.lookahead_on)
 undPx = request.security(undSymbol, timeframe.period, close, ignore_invalid_symbol = true)
 
+// Strike grid and expiry are fixed on the last completed bar when the chart loads: TradingView only lets a script
+// fetch, on live bars, symbols it already fetched while loading. Reload the chart (or change any input) to re-centre.
+var float aS = na
+var int aT = na
+if barstate.islastconfirmedhistory
+    aS := undPx
+    aT := timenow
+
 // [last price, today's volume] of a contract; "fresh" = traded on the underlying's latest session (works at weekends)
 f_opt(string sym) =>
     [c, v, t] = request.security(sym, "D", [close, volume, time], ignore_invalid_symbol = true, lookahead = barmerge.lookahead_on)
@@ -303,7 +311,7 @@ f_lv(array<string> lN, array<float> lK, array<color> lC, array<int> lP, float k,
 // ===================================================================================================================
 // Build on the last bar
 // ===================================================================================================================
-if barstate.islast
+if barstate.islast or barstate.islastconfirmedhistory
     if not na(tbl)
         table.delete(tbl)
     while array.size(line.all) > 0
@@ -323,7 +331,9 @@ if barstate.islast
     else
         S = undPx
         // ---- expiries ----
-        ymd0 = exp_over != "" ? exp_over : str.format_time(f_expiry(timenow), "yyMMdd", "America/New_York")
+        tA = na(aT) ? timenow : aT
+        sA = na(aS) ? S : aS
+        ymd0 = exp_over != "" ? exp_over : str.format_time(f_expiry(tA), "yyMMdd", "America/New_York")
         closeT0 = f_closeT(ymd0)
         ymd1 = str.format_time(f_weekday(closeT0 + 86400000), "yyMMdd", "America/New_York")
         closeT1 = f_closeT(ymd1)
@@ -331,7 +341,7 @@ if barstate.islast
         T0 = math.max(closeT0 - timenow, 15 * 60000) / (365.0 * 86400000)
         T1 = math.max(closeT1 - timenow, 15 * 60000) / (365.0 * 86400000)
         minsLeft = math.max(closeT0 - timenow, 0) / 60000.0
-        k0 = math.round(S / step) * step
+        k0 = math.round(sA / step) * step
         m = 2 * n0 + 1
         inc0 = prof_mode != "Next expiry only"
         inc1 = prof_mode != "0DTE only" and n1 > 0
@@ -890,6 +900,10 @@ if barstate.islast
                         d = (k - S) * ratio
                         f_c(2, r, isSpot ? "" : (d >= 0 ? "+" : "−") + str.tostring(math.abs(d), format.mintick), c_txt, bgc, tsz, text.align_right)
                         r += 1
+            liveYmd = str.format_time(f_expiry(timenow), "yyMMdd", "America/New_York")
+            if exp_over == "" and (liveYmd != ymd0 or math.abs(S - k0) > (n0 - 2) * step)
+                f_wide(r, "⟳ Spot has moved away from the strike grid or the expiry has rolled.\nReload the chart (or change any input) to re-centre.", c_sDn, c_bg, tsz, text.align_left)
+                r += 1
             if t_foot
                 f_wide(r, "OPRA " + str.tostring(used) + "/" + str.tostring(asked) + " contracts · vol " + str.tostring(totVol, "#,###") + " · " + prof_mode +
                      (atmIV > 0 ? " · ATM IV " + str.tostring(atmIV * 100, "0.0") + "%" : "") + "\nsize = today's volume · assumes dealers long calls, short puts",

@@ -180,6 +180,15 @@ f_pct(float x) =>
 // ===================================================================================================================
 undPx = request.security(undSymbol, timeframe.period, close, ignore_invalid_symbol = true)
 rv20 = request.security(undSymbol, "D", ta.stdev(math.log(close / close[1]), 20) * math.sqrt(252), ignore_invalid_symbol = true)
+
+// Strikes and expiry are fixed on the last completed bar when the chart loads: TradingView only lets a script fetch,
+// on live bars, symbols it already fetched while loading. Reload the chart (or change any input) to re-centre.
+var float aS = na
+var int aT = na
+var string aY = na
+if barstate.islastconfirmedhistory
+    aS := undPx
+    aT := timenow
 ratio = undSymbol == syminfo.tickerid ? 1.0 : close / undPx
 
 c_txt = chart.fg_color
@@ -194,14 +203,15 @@ f_cell(int c, int r, string txt, color col, bool left = false) =>
     table.cell(tbl, c, r, txt, text_color = col, bgcolor = chart.bg_color, text_size = tsz,
          text_font_family = left ? font.family_default : font.family_monospace, text_halign = left ? text.align_left : text.align_center)
 
-if barstate.islast
+if barstate.islast or barstate.islastconfirmedhistory
     if timeframe.isweekly or timeframe.ismonthly
         f_cell(0, 0, "Probability Levels: use a daily or intraday chart", c_txt, true)
     else
         S = undPx
         r = r_in / 100
         q = q_in / 100
-        kAtm = math.round(S / step) * step
+        sA = na(aS) ? S : aS
+        kAtm = math.round(sA / step) * step
         // expiry: override, else the first candidate (computed date, the day before, a week later) with a traded ATM pair
         string yymmdd = exp_over
         float cAtm = na
@@ -210,19 +220,28 @@ if barstate.islast
             cAtm := f_opt(f_sym(yymmdd, true, kAtm))
             pAtm := f_opt(f_sym(yymmdd, false, kAtm))
         else
-            t0 = f_expiry(timenow)
+            // all three candidates are always requested and the choice is kept for the session, so live bars never
+            // ask for a contract that was not loaded
+            t0 = f_expiry(na(aT) ? timenow : aT)
             cands = array.from(t0, t0 - 86400000, t0 + 7 * 86400000)
+            bool found = false
             for i = 0 to 2
                 y = str.format_time(array.get(cands, i), "yyMMdd", "America/New_York")
                 c0 = f_opt(f_sym(y, true, kAtm))
                 p0 = f_opt(f_sym(y, false, kAtm))
-                if i == 0
+                if na(aY)
+                    if i == 0
+                        yymmdd := y
+                    if not found and not na(c0) and not na(p0)
+                        yymmdd := y
+                        found := true
+                else if y == aY
                     yymmdd := y
-                if not na(c0) and not na(p0)
-                    yymmdd := y
+                if y == yymmdd
                     cAtm := c0
                     pAtm := p0
-                    break
+            if barstate.islastconfirmedhistory
+                aY := yymmdd
         expTime = timestamp("America/New_York", 2000 + int(str.tonumber(str.substring(yymmdd, 0, 2))), int(str.tonumber(str.substring(yymmdd, 2, 4))),
              int(str.tonumber(str.substring(yymmdd, 4, 6))), 16, 0)
         T = math.max(expTime - timenow, 3600000) / (365.0 * 86400000)
@@ -236,13 +255,13 @@ if barstate.islast
         // smile from out-of-the-money options
         array<float> ks = array.new<float>()
         array<float> ivs = array.new<float>()
-        lowK = S * (1 - rng_dn / 100)
-        highK = S * (1 + rng_up / 100)
+        lowK = sA * (1 - rng_dn / 100)
+        highK = sA * (1 + rng_up / 100)
         for i = 0 to 2 * n_side - 1
             raw = i < n_side ? lowK + (kAtm - lowK) * float(i) / n_side : kAtm + (highK - kAtm) * float(i - n_side + 1) / n_side
             k = math.round(raw / step) * step
             if array.size(ks) == 0 or k > array.get(ks, array.size(ks) - 1)
-                call = k >= F
+                call = k >= kAtm
                 iv = f_iv(f_opt(f_sym(yymmdd, call, k)), F, k, T, r, call)
                 if not na(iv)
                     array.push(ks, k)

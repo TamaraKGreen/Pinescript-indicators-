@@ -133,6 +133,14 @@ f_money(float x) =>
 // Build on the last bar
 // ===================================================================================================================
 undPx = request.security(undSymbol, timeframe.period, close, ignore_invalid_symbol = true)
+
+// Strike grid and expiry are fixed on the last completed bar when the chart loads: TradingView only lets a script
+// fetch, on live bars, symbols it already fetched while loading. Reload the chart (or change any input) to re-centre.
+var float aS = na
+var int aT = na
+if barstate.islastconfirmedhistory
+    aS := undPx
+    aT := timenow
 ratio = undSymbol == syminfo.tickerid ? 1.0 : close / undPx
 
 c_txt = chart.fg_color
@@ -147,18 +155,18 @@ f_cell(int r, string a, string b, color bcol) =>
     table.cell(tbl, 0, r, a, text_color = c_dim, bgcolor = chart.bg_color, text_size = tsz, text_halign = text.align_left)
     table.cell(tbl, 1, r, b, text_color = bcol, bgcolor = chart.bg_color, text_size = tsz, text_font_family = font.family_monospace)
 
-if barstate.islast
+if barstate.islast or barstate.islastconfirmedhistory
     if not timeframe.isintraday
         f_cell(0, "0DTE GEX", "use an intraday chart", c_txt)
     else
         S = undPx
-        expT = f_expiry(timenow)
+        expT = f_expiry(na(aT) ? timenow : aT)
         yymmdd = exp_over != "" ? exp_over : str.format_time(expT, "yyMMdd", "America/New_York")
         closeT = timestamp("America/New_York", 2000 + int(str.tonumber(str.substring(yymmdd, 0, 2))), int(str.tonumber(str.substring(yymmdd, 2, 4))),
              int(str.tonumber(str.substring(yymmdd, 4, 6))), 16, 0)
         // time to the close; floor at 15 minutes so gamma does not explode into the bell (and for weekend checks)
         T = math.max(closeT - timenow, 15 * 60000) / (365.0 * 86400000)
-        k0 = math.round(S / step) * step
+        k0 = math.round((na(aS) ? S : aS) / step) * step
         array<float> ks = array.new<float>()
         array<float> gexC = array.new<float>()
         array<float> gexP = array.new<float>()
@@ -349,3 +357,5 @@ if barstate.islast
         f_cell(9, "Strikes covered", f_kstr(array.get(ks, 0)) + " – " + f_kstr(array.get(ks, n - 1)) + " (" + str.tostring(n) + ")", c_txt)
         f_cell(10, "Contracts with volume", str.tostring(used) + " · volume " + str.tostring(totVol, "#,###"), c_txt)
         f_cell(11, "Size / sign", "today's volume · calls +, puts −", c_dim)
+        stale = exp_over == "" and (str.format_time(f_expiry(timenow), "yyMMdd", "America/New_York") != yymmdd or math.abs(S - k0) > (n_side - 2) * step)
+        f_cell(12, "Strike grid", stale ? "⟳ spot moved / expiry rolled: reload the chart to re-centre" : "centred on " + f_kstr(k0) + " (set when the chart loaded)", stale ? c_neg : c_dim)
