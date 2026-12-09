@@ -5,8 +5,8 @@
 indicator("GEX Dashboard", shorttitle = "GEX Dash", overlay = true, max_lines_count = 300, max_labels_count = 300, max_boxes_count = 500, max_polylines_count = 10)
 
 // Dealer exposure dashboard built live from OPRA option prices: gamma (GEX), vanna (VEX), charm (CEX) and delta (DEX)
-// for today's expiry (0DTE) plus the next expiry, with structural levels, a strike heatmap, an exposure profile and the
-// 0DTE implied-volatility skew.
+// for a chosen expiry (0DTE by default, or next day / this Friday / monthly / a custom date) plus the expiry after it,
+// with structural levels, a strike heatmap, an exposure profile and the implied-volatility skew.
 // - For each contract: implied volatility from its last price (Black-Scholes, time to 16:00 New York), then its Greeks.
 // - Size = today's volume. TradingView has no open interest for options, so this is a volume-weighted view of where
 //   today's positioning is being built. Volume does not say who bought or sold.
@@ -16,7 +16,8 @@ indicator("GEX Dashboard", shorttitle = "GEX Dash", overlay = true, max_lines_co
 // - Levels: call walls C1-C3 and put walls P1-P3 (largest net GEX strikes), HVL / gamma flip (where total GEX changes
 //   sign as spot moves), transition zone pTrans-cTrans around it, absolute-gamma strike, delta concentrations D+ / D-,
 //   expected move from the ATM straddle, next-expiry walls.
-// - NQ / MNQ use QQQ options, ES / MES use SPY options, converted to the chart's price with the live price ratio.
+// - NQ / MNQ use QQQ options, ES / MES use SPY options, converted to the chart's price with the futures / ETF
+//   ratio, smoothed over bars where both traded (so levels do not move with price when the ETF is closed).
 // Needs OPRA options data. Use an intraday chart.
 
 // ===================================================================================================================
@@ -24,18 +25,23 @@ indicator("GEX Dashboard", shorttitle = "GEX Dash", overlay = true, max_lines_co
 // ===================================================================================================================
 var g_U = "1 · Options data"
 und_mode  = input.string("Auto", "Options underlying", options = ["Auto", "Custom"], group = g_U,
-     tooltip = "Auto: the chart's own options (SPY, QQQ, IWM, SPX>SPXW, NDX>NDXP); NQ / MNQ use QQQ, ES / MES use SPY, and levels are converted to the chart's price with the live ratio.")
+     tooltip = "Auto: the chart's own options (SPY, QQQ, IWM, SPX>SPXW, NDX>NDXP); NQ / MNQ use QQQ, ES / MES use SPY, and levels are converted to the chart's price with the futures / ETF ratio.")
 und_sym   = input.symbol("NASDAQ:QQQ", "Custom underlying symbol", group = g_U)
 und_root  = input.string("QQQ", "Custom option root", group = g_U)
-n0        = input.int(12, "0DTE strikes each side of spot", minval = 4, maxval = 15, group = g_U,
+n0        = input.int(12, "Strikes each side of spot (selected expiry)", minval = 4, maxval = 15, group = g_U,
      tooltip = "Out-of-the-money contracts only (puts below spot, calls above, both at the money). 12 each side = 26 contracts. Pine allows about 40 requested symbols; this script uses 3 for itself.")
 n1        = input.int(4, "Next-expiry strikes each side (0 = off)", minval = 0, maxval = 6, group = g_U,
      tooltip = "4 each side = 10 contracts. With 12 + 4 the script requests 39 symbols in total. If TradingView reports too many requests, lower one of the two.")
-step_in   = input.float(0, "Strike grid (0 = auto: 1 for ETFs, 5 for SPX / NDX / RUT)", minval = 0, step = 0.5, group = g_U)
-exp_over  = input.string("", "0DTE expiry override (YYMMDD, blank = today / next session)", group = g_U)
+step_in   = input.float(0, "Strike spacing (0 = auto)", minval = 0, step = 0.5, group = g_U,
+     tooltip = "Auto: 1 for ETFs (5 for SPX / NDX / RUT) up to 1 day out, x2 up to 8 days, x5 beyond, so walls further out stay in range.")
+exp_sel   = input.string("0DTE", "Expiry", options = ["0DTE", "Next trading day", "This week's Friday", "Monthly (3rd Friday)", "Custom date"], group = g_U,
+     tooltip = "0DTE: today's expiry, or the next session's after 16:15 New York and at weekends. A Friday or monthly date that falls on a market holiday has no contracts: use Custom date.")
+exp_cust  = input.string("", "Custom date (YYMMDD)", group = g_U)
+ratio_len = input.int(30, "Futures / ETF ratio smoothing (bars)", minval = 1, maxval = 500, group = g_U,
+     tooltip = "NQ / ES charts: levels are converted with NQ ÷ QQQ (ES ÷ SPY), averaged over bars where both traded. It is frozen while the ETF is closed, so levels do not move with the futures price.")
 min_px    = input.float(0.05, "Ignore option prices below (for the IV skew)", minval = 0, step = 0.01, group = g_U,
      tooltip = "Far out-of-the-money contracts at 1-4 cents give unreliable implied volatility. They still count towards exposure.")
-prof_mode = input.string("0DTE + next (combined)", "Expiries used", options = ["0DTE + next (combined)", "0DTE only", "Next expiry only"], group = g_U,
+prof_mode = input.string("Selected + next (combined)", "Expiries used", options = ["Selected + next (combined)", "Selected expiry only", "Next expiry only"], group = g_U,
      tooltip = "Which expiries feed the heatmap, profile, walls, HVL and transition zone. Next-expiry walls can also be drawn separately.")
 expo      = input.string("Gamma (GEX)", "Exposure shown in heatmap / profile", options = ["Gamma (GEX)", "Vanna (VEX)", "Charm (CEX)", "Delta (DEX)"], group = g_U,
      tooltip = "Levels always come from gamma (and delta for D+ / D-).")
@@ -62,7 +68,7 @@ gap_bars  = input.int(4, "Gap from the last bar", minval = 0, maxval = 50, group
 prof_op   = input.int(70, "Profile bar opacity (0-100)", minval = 5, maxval = 100, group = g_P)
 show_axis = input.bool(true, "Profile axis line", group = g_P)
 top_n     = input.int(3, "Label the N largest profile strikes (0 = none)", minval = 0, maxval = 8, group = g_P)
-show_skew = input.bool(true, "Show 0DTE IV skew curve", group = g_P)
+show_skew = input.bool(true, "Show IV skew curve (selected expiry)", group = g_P)
 skew_lbl  = input.bool(true, "Skew labels (range / ATM IV)", group = g_P)
 skew_w    = input.int(25, "Skew curve width (bars)", minval = 5, maxval = 100, group = g_P)
 skew_gap  = input.int(4, "Gap between profile and skew (bars)", minval = 0, maxval = 50, group = g_P)
@@ -78,9 +84,11 @@ tr_pct    = input.int(25, "", minval = 5, maxval = 60, group = g_L, inline = "t"
      tooltip = "The zone around the HVL where total GEX stays within this % of its largest value across the strike range: hedging is weak either way.")
 show_trb  = input.bool(true, "Transition zone shading", group = g_L)
 show_abs  = input.bool(true, "Absolute-gamma strike", group = g_L)
-show_em   = input.bool(true, "Expected move (0DTE ATM straddle), add ±0.5x / 1.5x", group = g_L, inline = "e")
+show_em   = input.bool(true, "Expected move (ATM straddle), add ±0.5x / 1.5x", group = g_L, inline = "e")
 em_half   = input.bool(false, "", group = g_L, inline = "e")
 show_nx   = input.bool(true, "Next-expiry call / put wall", group = g_L)
+em_ctr    = input.string("Prior close", "Expected move centred on", options = ["Prior close", "Today's open", "Live price"], group = g_L,
+     tooltip = "Prior close and today's open keep the band still all session; its width is the live ATM straddle, so it narrows as time passes. Live price re-centres on every tick.")
 show_dex  = input.bool(false, "Delta concentrations D+ / D-", group = g_L)
 show_vc   = input.bool(false, "Largest vanna / charm strikes", group = g_L)
 c_cw      = input.color(#00bfa5, "Call wall / put wall colour", group = g_L, inline = "lc1")
@@ -157,6 +165,27 @@ f_expiry(int now) =>
     hm = hour(now, "America/New_York") * 60 + minute(now, "America/New_York")
     f_weekday(hm >= 975 ? now + 86400000 : now)
 
+f_friday(int t0) =>
+    int t = t0
+    for j = 0 to 6
+        if dayofweek(t, "America/New_York") != dayofweek.friday
+            t += 86400000
+    t
+
+f_thirdFri(int y, int mo) =>
+    first = timestamp("America/New_York", y, mo, 1, 16, 0)
+    off = (dayofweek.friday - dayofweek(first, "America/New_York") + 7) % 7
+    first + (off + 14) * 86400000
+
+// the monthly (3rd Friday) on or after t
+f_monthly(int t) =>
+    y = year(t, "America/New_York")
+    mo = month(t, "America/New_York")
+    int tf = f_thirdFri(y, mo)
+    if t > tf
+        tf := mo == 12 ? f_thirdFri(y + 1, 1) : f_thirdFri(y, mo + 1)
+    tf
+
 f_closeT(string ymd) =>
     timestamp("America/New_York", 2000 + int(str.tonumber(str.substring(ymd, 0, 2))), int(str.tonumber(str.substring(ymd, 2, 4))),
          int(str.tonumber(str.substring(ymd, 4, 6))), 16, 0)
@@ -208,9 +237,9 @@ f_greeks(float S, float K, float T, float sig, bool call) =>
     [nd / (S * sq), -nd * d2 / sig, nd * d2 / (2 * T), call ? f_ncdf(d1) : f_ncdf(d1) - 1]
 
 // the underlying's latest daily session (bar open time)
-undDayT = request.security(undSymbol, "D", time, lookahead = barmerge.lookahead_on)
+[undDayT, uDC, uDC1, uDO] = request.security(undSymbol, "D", [time, close, close[1], open], lookahead = barmerge.lookahead_on)
 [vixNow, vixPrev] = request.security(volSym, "D", [close, close[1]], ignore_invalid_symbol = true, lookahead = barmerge.lookahead_on)
-undPx = request.security(undSymbol, timeframe.period, close, ignore_invalid_symbol = true)
+[undPx, uT] = request.security(undSymbol, timeframe.period, [close, time], ignore_invalid_symbol = true)
 
 // Strike grid and expiry are fixed on the last completed bar when the chart loads: TradingView only lets a script
 // fetch, on live bars, symbols it already fetched while loading. Reload the chart (or change any input) to re-centre.
@@ -282,7 +311,14 @@ sMain = f_sty(st_main)
 sHvl = f_sty(st_hvl)
 sOther = f_sty(st_other)
 
-ratio = undSymbol == ticker.standard(syminfo.tickerid) ? 1.0 : close / undPx
+// futures / ETF conversion: averaged over bars where the ETF actually traded (its bar time = this bar's time), and held
+// while it is closed, so overnight futures moves do not drag every level along with price
+sameSym = undSymbol == ticker.standard(syminfo.tickerid)
+var float ratioS = na
+if not sameSym and not na(undPx) and undPx > 0 and uT == time
+    rr = close / undPx
+    ratioS := na(ratioS) ? rr : ratioS + (rr - ratioS) * 2.0 / (ratio_len + 1)
+ratio = sameSym ? 1.0 : na(ratioS) ? close / undPx : ratioS
 
 var table tbl = na
 
@@ -333,18 +369,34 @@ if barstate.islast or barstate.islastconfirmedhistory
         // ---- expiries ----
         tA = na(aT) ? timenow : aT
         sA = na(aS) ? S : aS
-        ymd0 = exp_over != "" ? exp_over : str.format_time(f_expiry(tA), "yyMMdd", "America/New_York")
+        base = f_expiry(tA)
+        int expT = base
+        if exp_sel == "Next trading day"
+            expT := f_weekday(base + 86400000)
+        else if exp_sel == "This week's Friday"
+            expT := f_friday(base)
+        else if exp_sel == "Monthly (3rd Friday)"
+            expT := f_monthly(base)
+        custom = exp_sel == "Custom date" and str.length(exp_cust) == 6
+        ymd0 = custom ? exp_cust : str.format_time(expT, "yyMMdd", "America/New_York")
         closeT0 = f_closeT(ymd0)
+        // days to expiry (calendar) and a strike spacing that widens for later expiries
+        dteN = int(math.round((closeT0 - f_closeT(str.format_time(timenow, "yyMMdd", "America/New_York"))) / 86400000.0))
+        dteA = (closeT0 - tA) / 86400000.0
+        stp = step_in > 0 ? step_in : step * (dteA <= 1.5 ? 1 : dteA <= 8 ? 2 : 5)
+        expTag = str.tostring(math.max(dteN, 0)) + "DTE"
         ymd1 = str.format_time(f_weekday(closeT0 + 86400000), "yyMMdd", "America/New_York")
         closeT1 = f_closeT(ymd1)
         // floor at 15 minutes so gamma does not explode into the bell
         T0 = math.max(closeT0 - timenow, 15 * 60000) / (365.0 * 86400000)
         T1 = math.max(closeT1 - timenow, 15 * 60000) / (365.0 * 86400000)
         minsLeft = math.max(closeT0 - timenow, 0) / 60000.0
-        k0 = math.round(sA / step) * step
+        // charm flow is measured to the next cash close, whatever the expiry
+        minsClose = math.max(f_closeT(str.format_time(f_expiry(timenow), "yyMMdd", "America/New_York")) - timenow, 0) / 60000.0
+        k0 = math.round(sA / stp) * stp
         m = 2 * n0 + 1
         inc0 = prof_mode != "Next expiry only"
-        inc1 = prof_mode != "0DTE only" and n1 > 0
+        inc1 = prof_mode != "Selected expiry only" and n1 > 0
 
         // ---- fetch: per expiry e (0 = 0DTE, 1 = next), strike index i; flat arrays at e * m + i ----
         array<float> ivC = array.new<float>(2 * m, na)
@@ -362,7 +414,7 @@ if barstate.islast or barstate.islastconfirmedhistory
                 ymd = e == 0 ? ymd0 : ymd1
                 T = e == 0 ? T0 : T1
                 for i = -nE to nE
-                    k = k0 + i * step
+                    k = k0 + i * stp
                     float pc = na
                     float vc = na
                     float pp = na
@@ -407,7 +459,7 @@ if barstate.islast or barstate.islastconfirmedhistory
         float totV = 0.0
         float totC = 0.0
         for i = 0 to m - 1
-            array.push(ks, k0 + (i - n0) * step)
+            array.push(ks, k0 + (i - n0) * stp)
         for e = 0 to 1
             if e == 0 or n1 > 0
                 T = e == 0 ? T0 : T1
@@ -549,6 +601,10 @@ if barstate.islast or barstate.islastconfirmedhistory
         float atmIV = na
         if not na(array.get(ivC, a0)) or not na(array.get(ivP, a0))
             atmIV := na(array.get(ivC, a0)) ? array.get(ivP, a0) : na(array.get(ivP, a0)) ? array.get(ivC, a0) : 0.5 * (array.get(ivC, a0) + array.get(ivP, a0))
+        // expected-move centre: prior close / today's open of the expiry session's underlying, or live
+        started = str.format_time(undDayT, "yyMMdd", "America/New_York") == str.format_time(base, "yyMMdd", "America/New_York")
+        emC = em_ctr == "Live price" ? S : em_ctr == "Today's open" ? (started ? uDO : uDC) : (started ? uDC1 : uDC)
+        emC := na(emC) ? S : emC
         if na(straddle) and not na(atmIV)
             straddle := 0.8 * S * atmIV * math.sqrt(T0)
         array<float> skK = array.new<float>()
@@ -563,7 +619,7 @@ if barstate.islast or barstate.islastconfirmedhistory
         // ---- hedging pressure ----
         ivChg = nz(vixNow - vixPrev)
         // charm: dealers re-hedge as time passes (to the close); vanna: dealers re-hedge as implied vol moved today
-        charmFlow = -totC * minsLeft / 1440.0
+        charmFlow = -totC * minsClose / 1440.0
         vannaFlow = -totV * ivChg
         den = math.abs(charmFlow) + math.abs(vannaFlow)
         bias = den > 0 ? (charmFlow + vannaFlow) / den : 0.0
@@ -615,7 +671,7 @@ if barstate.islast or barstate.islastconfirmedhistory
         xLab = xS + 2
         lnA = ln_from == "Last bar" ? bar_index : xL
         lnB = show_lbl and lbl_side == "Right" ? xLab : xR
-        half = step * ratio * 0.5
+        half = stp * ratio * 0.5
         expoTag = expo == "Vanna (VEX)" ? "VEX" : expo == "Charm (CEX)" ? "CEX" : expo == "Delta (DEX)" ? "DEX" : "GEX"
 
         // ---- heatmap: soft bands per strike, brightness by the size of the selected exposure ----
@@ -665,7 +721,7 @@ if barstate.islast or barstate.islastconfirmedhistory
                 else
                     pmax := math.max(pmax, math.max(math.abs(array.get(shC, i)), math.abs(array.get(shP, i))))
             if show_axis
-                line.new(x0, (kLo - step) * ratio, x0, (kHi + step) * ratio, color = color.new(c_dex, 50), width = 1)
+                line.new(x0, (kLo - stp) * ratio, x0, (kHi + stp) * ratio, color = color.new(c_dex, 50), width = 1)
             if pmax > 0
                 for i = 0 to m - 1
                     y = array.get(ks, i) * ratio
@@ -709,7 +765,7 @@ if barstate.islast or barstate.islastconfirmedhistory
             polyline.new(pts, curved = true, line_color = c_skew, line_width = skew_lw)
             line.new(sx0, array.get(skK, 0) * ratio, sx0, array.get(skK, array.size(skK) - 1) * ratio, color = color.new(c_skew, 70), style = line.style_dotted)
             if skew_lbl
-                label.new(sx0, array.get(skK, array.size(skK) - 1) * ratio, "0DTE IV skew " + str.tostring(ivMin * 100, "0") + "–" + str.tostring(ivMax * 100, "0") + "%",
+                label.new(sx0, array.get(skK, array.size(skK) - 1) * ratio, expTag + " IV skew " + str.tostring(ivMin * 100, "0") + "–" + str.tostring(ivMax * 100, "0") + "%",
                      style = label.style_label_down, color = lbl_bg ? color.new(c_skew, 100 - lbl_op) : color.new(c_skew, 100), textcolor = c_ltxt, size = lsz)
                 if not na(atmIV)
                     xa = sx0 + int(math.round((atmIV - ivMin) / rng * skew_w))
@@ -720,7 +776,7 @@ if barstate.islast or barstate.islastconfirmedhistory
         if show_em and not na(straddle)
             for mlt in (em_half ? array.from(0.5, 1.0, 1.5) : array.from(1.0))
                 for sg in array.from(1.0, -1.0)
-                    f_lv(lN, lK, lC, lP, S + sg * mlt * straddle, "EM" + (sg > 0 ? "+" : "−") + (mlt == 1.0 ? "" : str.tostring(mlt, "0.0") + "x"),
+                    f_lv(lN, lK, lC, lP, emC + sg * mlt * straddle, "EM" + (sg > 0 ? "+" : "−") + (mlt == 1.0 ? "" : str.tostring(mlt, "0.0") + "x"),
                          color.new(c_em, mlt == 1.0 ? 0 : 40), line.style_dashed, w_other, 60, lnA, lnB)
         if show_tr and not na(pTr)
             f_lv(lN, lK, lC, lP, pTr, "pTrans", c_flip, sOther, w_other, 30, lnA, lnB)
@@ -757,7 +813,7 @@ if barstate.islast or barstate.islastconfirmedhistory
                 pri = array.get(lP, q)
                 int j2 = j + 1
                 if lbl_merge
-                    while j2 < nL and math.abs(array.get(lK, array.get(ordL, j2)) - kq) < step * 0.25
+                    while j2 < nL and math.abs(array.get(lK, array.get(ordL, j2)) - kq) < stp * 0.25
                         q2 = array.get(ordL, j2)
                         txt += " · " + array.get(lN, q2)
                         if array.get(lP, q2) < pri
@@ -787,7 +843,7 @@ if barstate.islast or barstate.islastconfirmedhistory
                 f_c(0, r, root + " " + str.tostring(S, "0.00") + (ratio != 1 ? "  " + syminfo.ticker + " " + str.tostring(close, format.mintick) : ""), c_txt, c_card, tbig, text.align_left)
                 f_c(1, r, "", c_txt, c_card, tsz, text.align_left)
                 table.merge_cells(tbl, 0, r, 1, r)
-                f_c(2, r, "0DTE " + ymd0 + "\n" + f_dur(minsLeft) + " to close", c_dim, c_card, tsz, text.align_right)
+                f_c(2, r, expTag + " " + ymd0 + "\n" + f_dur(minsLeft) + " to expiry", c_dim, c_card, tsz, text.align_right)
                 r += 1
             if t_gauge
                 pos = int(math.round((bias + 1) / 2 * 20))
@@ -874,10 +930,10 @@ if barstate.islast or barstate.islastconfirmedhistory
                         array.push(kc, c_dex)
                 if show_em and not na(straddle)
                     array.push(nm, "EM+")
-                    array.push(kv, S + straddle)
+                    array.push(kv, emC + straddle)
                     array.push(kc, c_em)
                     array.push(nm, "EM−")
-                    array.push(kv, S - straddle)
+                    array.push(kv, emC - straddle)
                     array.push(kc, c_em)
                 if show_nx and n1 > 0
                     if not na(nxC)
@@ -901,7 +957,7 @@ if barstate.islast or barstate.islastconfirmedhistory
                         f_c(2, r, isSpot ? "" : (d >= 0 ? "+" : "−") + str.tostring(math.abs(d), format.mintick), c_txt, bgc, tsz, text.align_right)
                         r += 1
             liveYmd = str.format_time(f_expiry(timenow), "yyMMdd", "America/New_York")
-            if exp_over == "" and (liveYmd != ymd0 or math.abs(S - k0) > (n0 - 2) * step)
+            if (exp_sel == "0DTE" and liveYmd != ymd0) or timenow > closeT0 or math.abs(S - k0) > (n0 - 2) * stp
                 f_wide(r, "⟳ Spot has moved away from the strike grid or the expiry has rolled.\nReload the chart (or change any input) to re-centre.", c_sDn, c_bg, tsz, text.align_left)
                 r += 1
             if t_foot

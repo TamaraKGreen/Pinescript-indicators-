@@ -178,7 +178,7 @@ f_pct(float x) =>
 // ===================================================================================================================
 // Build on the last bar
 // ===================================================================================================================
-undPx = request.security(undSymbol, timeframe.period, close, ignore_invalid_symbol = true)
+[undPx, uT] = request.security(undSymbol, timeframe.period, [close, time], ignore_invalid_symbol = true)
 rv20 = request.security(undSymbol, "D", ta.stdev(math.log(close / close[1]), 20) * math.sqrt(252), ignore_invalid_symbol = true)
 
 // Strikes and expiry are fixed on the last completed bar when the chart loads: TradingView only lets a script fetch,
@@ -189,7 +189,14 @@ var string aY = na
 if barstate.islastconfirmedhistory
     aS := undPx
     aT := timenow
-ratio = undSymbol == syminfo.tickerid ? 1.0 : close / undPx
+// futures / ETF conversion: averaged over the last ~30 bars where the ETF actually traded (its bar time = this bar's
+// time), and held while it is closed, so overnight futures moves do not drag every level along with price
+sameSym = undSymbol == ticker.standard(syminfo.tickerid)
+var float ratioS = na
+if not sameSym and not na(undPx) and undPx > 0 and uT == time
+    rr = close / undPx
+    ratioS := na(ratioS) ? rr : ratioS + (rr - ratioS) * 2.0 / 31
+ratio = sameSym ? 1.0 : na(ratioS) ? close / undPx : ratioS
 
 c_txt = chart.fg_color
 c_dim = color.new(chart.fg_color, 45)
