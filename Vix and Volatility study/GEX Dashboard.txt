@@ -40,10 +40,19 @@ step_in   = input.float(0, "Strike spacing (0 = auto)", minval = 0, step = 0.5, 
 exp_sel   = input.string("0DTE", "Expiry", options = ["0DTE", "Next trading day", "This week's Friday", "Monthly (3rd Friday)", "Custom date"], group = g_U,
      tooltip = "0DTE: today's expiry, or the next session's after 16:15 New York and at weekends. A Friday or monthly date that falls on a market holiday has no contracts: use Custom date.")
 exp_cust  = input.string("", "Custom date (YYMMDD)", group = g_U)
-calc_mode = input.string("Daily snapshot (prior close)", "Calculation", options = ["Daily snapshot (prior close)", "Live (today's volume and price)"], group = g_U,
-     tooltip = "Daily snapshot: positions and option prices from the prior close, priced at the prior close. Levels and profile stay fixed all session, like open-interest GEX services, and bar replay shows what was known that morning. Live: today's running volume and the live price; it changes on every bar, and in bar replay it can see the rest of the day.")
+calc_mode = input.string("Daily snapshot (prior close)", "Calculation", options = ["Daily snapshot (prior close)", "Scheduled snapshots (prior close + set times)", "Live (today's volume and price)"], group = g_U,
+     tooltip = "Daily snapshot: positions and option prices from the prior close, priced at the prior close. Levels and profile stay fixed all session, like open-interest GEX services, and bar replay shows what was known that morning.\n\nScheduled snapshots: the prior-close snapshot until the first set time, then a fresh snapshot at each set time (today's volume so far + the previous sessions, priced at that moment). Levels hold steady between the set times.\n\nLive: today's running volume and the live price; it changes on every bar, and in bar replay it can see the rest of the day.")
 oi_len    = input.int(10, "Snapshot: positions = volume of the last N sessions", minval = 1, maxval = 30, group = g_U,
      tooltip = "Open-interest proxy: contracts that traded heavily over the last few sessions are where positions are likely to be open. A 0DTE contract only has a few sessions of history.")
+on1 = input.bool(true, "Snapshot times (New York)", inline = "sl1", group = g_U)
+sl1 = input.string("09:45", "", inline = "sl1", group = g_U)
+on2 = input.bool(true, "", inline = "sl1", group = g_U)
+sl2 = input.string("12:00", "", inline = "sl1", group = g_U)
+on3 = input.bool(true, "", inline = "sl2", group = g_U)
+sl3 = input.string("14:00", "", inline = "sl2", group = g_U)
+on4 = input.bool(true, "", inline = "sl2", group = g_U)
+sl4 = input.string("15:30", "", inline = "sl2", group = g_U,
+     tooltip = "Used by Scheduled snapshots only. HH:MM between 09:45 and 16:00, New York time; tick to use. Option data is read in 15-minute bars, so use quarter hours (09:45, 10:00, 10:15 ...). The underlying's price is taken from this chart at the set time: exact on charts of 15 minutes or less.")
 ratio_len = input.int(30, "Futures / ETF ratio smoothing (bars)", minval = 1, maxval = 500, group = g_U,
      tooltip = "NQ / ES charts: levels are converted with NQ ÷ QQQ (ES ÷ SPY), averaged over bars where both traded. It is frozen while the ETF is closed, so levels do not move with the futures price.")
 min_px    = input.float(0.05, "Ignore option prices below (for the IV skew)", minval = 0, step = 0.01, group = g_U,
@@ -244,7 +253,16 @@ f_greeks(float S, float K, float T, float sig, bool call) =>
     [nd / (S * sq), -nd * d2 / sig, nd * d2 / (2 * T), call ? f_ncdf(d1) : f_ncdf(d1) - 1]
 
 // the underlying's latest daily session (bar open time)
-snap = calc_mode == "Daily snapshot (prior close)"
+snap = calc_mode != "Live (today's volume and price)"
+sched = calc_mode == "Scheduled snapshots (prior close + set times)"
+// set times as minutes after midnight New York (-1 = off)
+f_hm(string t, bool on) =>
+    hm = on ? int(nz(str.tonumber(str.substring(t, 0, 2)), -1)) * 60 + int(nz(str.tonumber(str.substring(t, 3, 5)), 0)) : -1
+    hm >= 0 and hm <= 960 ? hm : -1
+m1 = f_hm(sl1, on1)
+m2 = f_hm(sl2, on2)
+m3 = f_hm(sl3, on3)
+m4 = f_hm(sl4, on4)
 // the script's clock: the bar's close time, or the real clock when that is earlier (so bar replay uses replay time)
 nowT = math.min(timenow, nz(time_close, timenow))
 [undDayT, uDC, uDC1, uDO, uPrevT] = request.security(undSymbol, "D", [time, close, close[1], open, time[1]], lookahead = barmerge.lookahead_on)
@@ -268,16 +286,88 @@ f_snapvals(int n) =>
         s1 += nz(volume[j + 1])
     [close, s0, time, close[1], s1, time[1], volume]
 
+// 15-minute values of a contract for Scheduled snapshots, as of the last COMPLETED 15-minute bar:
+// date (yyMMdd), today's volume, last price, previous session's close, volume of the last n and n-1 sessions,
+// and today's running volume and last price at each set time.
+f_sched(int n, int t1, int t2, int t3, int t4) =>
+    var array<float> past = array.new<float>()
+    var float dayVol = 0.0
+    var float prevC = na
+    var float v1 = na
+    var float p1 = na
+    var float v2 = na
+    var float p2 = na
+    var float v3 = na
+    var float p3 = na
+    var float v4 = na
+    var float p4 = na
+    dk = (year(time, "America/New_York") % 100) * 10000 + month(time, "America/New_York") * 100 + dayofmonth(time, "America/New_York")
+    if not na(dk[1]) and dk != dk[1]
+        array.push(past, dayVol)
+        if array.size(past) > n
+            array.shift(past)
+        prevC := close[1]
+        dayVol := 0.0
+        v1 := na
+        p1 := na
+        v2 := na
+        p2 := na
+        v3 := na
+        p3 := na
+        v4 := na
+        p4 := na
+    dayVol += nz(volume)
+    tc = nz(time_close, time + 900000)
+    mC = hour(tc, "America/New_York") * 60 + minute(tc, "America/New_York")
+    if t1 >= 0 and mC <= t1
+        v1 := dayVol
+        p1 := close
+    if t2 >= 0 and mC <= t2
+        v2 := dayVol
+        p2 := close
+    if t3 >= 0 and mC <= t3
+        v3 := dayVol
+        p3 := close
+    if t4 >= 0 and mC <= t4
+        v4 := dayVol
+        p4 := close
+    pN = array.sum(past)
+    pN1 = array.size(past) >= n ? pN - array.get(past, 0) : pN
+    [dk[1], dayVol[1], close[1], prevC[1], pN[1], pN1[1], v1[1], p1[1], v2[1], p2[1], v3[1], p3[1], v4[1], p4[1]]
+
 // [price, size] of a contract. Snapshot: from the snapshot session (prevDay = the session before the latest one),
 // size = volume over the last oi_len sessions. Live: latest price and today's volume.
 // "fresh" = the contract traded in that session (works at weekends).
-f_opt(string sym, bool prevDay) =>
-    [c0, s0, t0, c1, s1, t1, v0] = request.security(sym, "D", f_snapvals(oi_len), ignore_invalid_symbol = true, lookahead = barmerge.lookahead_on)
-    c = snap and prevDay ? c1 : c0
-    v = snap ? (prevDay ? s1 : s0) : v0
-    t = snap and prevDay ? t1 : t0
-    ref = snap and prevDay ? uPrevT : undDayT
-    ok = not na(c) and not na(t) and not na(ref) and t >= ref - 12 * 3600000
+// Scheduled: slot = the latest set time passed today (0 = none yet, use the prior-close snapshot); todayK / refK = yyMMdd
+// of today's session and of the snapshot session.
+f_opt(string sym, bool prevDay, int slot, int todayK, int refK) =>
+    float c = na
+    float v = na
+    bool ok = false
+    if sched
+        [dK, dV, lP, pC, pN, pN1, v1, p1, v2, p2, v3, p3, v4, p4] = request.security(sym, "15", f_sched(oi_len, m1, m2, m3, m4), ignore_invalid_symbol = true, lookahead = barmerge.lookahead_on)
+        if not na(dK)
+            isToday = dK == todayK
+            if slot > 0 and isToday
+                vk = slot == 1 ? v1 : slot == 2 ? v2 : slot == 3 ? v3 : v4
+                pk = slot == 1 ? p1 : slot == 2 ? p2 : slot == 3 ? p3 : p4
+                c := na(pk) ? pC : pk
+                v := pN1 + nz(vk)
+            else if prevDay and isToday
+                c := pC
+                v := pN
+            else
+                // no trade yet today (or before the open): the contract's latest session is the snapshot
+                c := lP
+                v := pN1 + dV
+            ok := not na(c) and dK >= refK
+    else
+        [c0, s0, t0, c1, s1, t1, v0] = request.security(sym, "D", f_snapvals(oi_len), ignore_invalid_symbol = true, lookahead = barmerge.lookahead_on)
+        c := snap and prevDay ? c1 : c0
+        v := snap ? (prevDay ? s1 : s0) : v0
+        t = snap and prevDay ? t1 : t0
+        ref = snap and prevDay ? uPrevT : undDayT
+        ok := not na(c) and not na(t) and not na(ref) and t >= ref - 12 * 3600000
     [ok ? c : na, ok ? v : na]
 
 f_money(float x) =>
@@ -344,6 +434,30 @@ if not sameSym and not na(undPx) and undPx > 0 and uT == time
     rr = close / undPx
     ratioS := na(ratioS) ? rr : ratioS + (rr - ratioS) * 2.0 / (ratio_len + 1)
 ratio = sameSym ? 1.0 : na(ratioS) ? close / undPx : ratioS
+
+// Scheduled snapshots: the underlying's price at each set time, from this chart (the last bar ending at or before it)
+var float sp1 = na
+var float sp2 = na
+var float sp3 = na
+var float sp4 = na
+cKey = (year(time, "America/New_York") % 100) * 10000 + month(time, "America/New_York") * 100 + dayofmonth(time, "America/New_York")
+if cKey != cKey[1]
+    sp1 := na
+    sp2 := na
+    sp3 := na
+    sp4 := na
+spNow = sameSym ? close : uT == time and not na(undPx) ? undPx : not na(ratioS) and ratioS > 0 ? close / ratioS : na
+cTc = nz(time_close, time)
+mCh = hour(cTc, "America/New_York") * 60 + minute(cTc, "America/New_York")
+if sched and not na(spNow)
+    if m1 >= 0 and mCh <= m1
+        sp1 := spNow
+    if m2 >= 0 and mCh <= m2
+        sp2 := spNow
+    if m3 >= 0 and mCh <= m3
+        sp3 := spNow
+    if m4 >= 0 and mCh <= m4
+        sp4 := spNow
 
 var table tbl = na
 
@@ -418,6 +532,25 @@ if barstate.islast or barstate.islastconfirmedhistory
         float Sg = snap ? (snapPrev ? uDC1 : uDC) : S
         Sg := na(Sg) ? S : Sg
         snapT = snap ? f_closeT(str.format_time(snapPrev ? uPrevT : undDayT, "yyMMdd", "America/New_York")) : nowT
+        // Scheduled: the latest set time already passed in today's session
+        baseYmd = str.format_time(base, "yyMMdd", "America/New_York")
+        todayK = int(str.tonumber(baseYmd))
+        refK = int(str.tonumber(str.format_time(snapPrev ? uPrevT : undDayT, "yyMMdd", "America/New_York")))
+        int slot = 0
+        if sched and started
+            cl = f_closeT(baseYmd)
+            int best = na
+            for q = 1 to 4
+                mq = q == 1 ? m1 : q == 2 ? m2 : q == 3 ? m3 : m4
+                if mq >= 0
+                    tq = cl - (960 - mq) * 60000
+                    if nowT >= tq and (na(best) or tq > best)
+                        best := tq
+                        slot := q
+            if slot > 0
+                spK = slot == 1 ? sp1 : slot == 2 ? sp2 : slot == 3 ? sp3 : sp4
+                Sg := na(spK) ? S : spK
+                snapT := best
         // floor at 15 minutes so gamma does not explode into the bell
         T0 = math.max(closeT0 - (snap ? snapT : nowT), 15 * 60000) / (365.0 * 86400000)
         T1 = math.max(closeT1 - (snap ? snapT : nowT), 15 * 60000) / (365.0 * 86400000)
@@ -452,12 +585,12 @@ if barstate.islast or barstate.islastconfirmedhistory
                     float pp = na
                     float vp = na
                     if i >= 0
-                        [a1, b1] = f_opt(f_sym(ymd, true, k), snapPrev)
+                        [a1, b1] = f_opt(f_sym(ymd, true, k), snapPrev, slot, todayK, refK)
                         pc := a1
                         vc := b1
                         asked += 1
                     if i <= 0
-                        [a2, b2] = f_opt(f_sym(ymd, false, k), snapPrev)
+                        [a2, b2] = f_opt(f_sym(ymd, false, k), snapPrev, slot, todayK, refK)
                         pp := a2
                         vp := b2
                         asked += 1
@@ -909,7 +1042,7 @@ if barstate.islast or barstate.islastconfirmedhistory
                 f_c(0, r, "GEX · VEX · CEX", c_txt, c_bg, tsz, text.align_left)
                 f_c(1, r, "", c_txt, c_bg, tsz, text.align_left)
                 table.merge_cells(tbl, 0, r, 1, r)
-                f_c(2, r, used == 0 ? "● NO DATA" : snap ? "● SNAPSHOT " + str.format_time(snapT, "dd MMM", "America/New_York") + " close" : mktOpen ? "● LIVE" : "● CLOSED",
+                f_c(2, r, used == 0 ? "● NO DATA" : snap ? (slot > 0 ? "● SNAPSHOT " + str.format_time(snapT, "HH:mm", "America/New_York") + " NY" : "● SNAPSHOT " + str.format_time(snapT, "dd MMM", "America/New_York") + " close") : mktOpen ? "● LIVE" : "● CLOSED",
                      used == 0 ? c_sDn : snap ? c_sPos : mktOpen ? c_sUp : c_sAmb, c_bg, tsz, text.align_right)
                 r += 1
                 f_c(0, r, root + " " + str.tostring(S, "0.00") + (ratio != 1 ? "  " + syminfo.ticker + " " + str.tostring(close, format.mintick) : ""), c_txt, c_card, tbig, text.align_left)
@@ -1033,5 +1166,5 @@ if barstate.islast or barstate.islastconfirmedhistory
                 r += 1
             if t_foot
                 f_wide(r, "OPRA " + str.tostring(used) + "/" + str.tostring(asked) + " contracts · vol " + str.tostring(totVol, "#,###") + " · " + prof_mode +
-                     (atmIV > 0 ? " · ATM IV " + str.tostring(atmIV * 100, "0.0") + "%" : "") + "\nsize = " + (snap ? "volume of the last " + str.tostring(oi_len) + " sessions (open-interest proxy), priced at the " + str.format_time(snapT, "dd MMM", "America/New_York") + " close" : "today's volume, live price") + " · assumes dealers long calls, short puts",
+                     (atmIV > 0 ? " · ATM IV " + str.tostring(atmIV * 100, "0.0") + "%" : "") + "\nsize = " + (slot > 0 ? "today's volume to " + str.format_time(snapT, "HH:mm", "America/New_York") + " + the previous " + str.tostring(oi_len - 1) + " sessions (open-interest proxy), priced at " + str.format_time(snapT, "HH:mm", "America/New_York") + " New York" : snap ? "volume of the last " + str.tostring(oi_len) + " sessions (open-interest proxy), priced at the " + str.format_time(snapT, "dd MMM", "America/New_York") + " close" : "today's volume, live price") + " · assumes dealers long calls, short puts",
                      c_dim, c_bg, size.tiny, text.align_left)
