@@ -1,0 +1,224 @@
+GEX DASHBOARD - GAMMA, VANNA AND CHARM EXPOSURE FROM LIVE OPTIONS DATA
+
+Estimates where options dealers' hedging may lean against price moves, and where it may add to them. It reads option prices and volume directly from OPRA with request.security() for a chosen expiry, calculates each contract's Greeks, and draws the main levels on your chart: call and put walls, the gamma flip (HVL), the transition zone around it, the expected move, a strike heatmap, an exposure profile and the implied-volatility skew. A panel then explains in plain words what the current gamma regime means.
+
+Nothing is hard-coded. Every number is calculated from live option data each time the script loads.
+
+It works on NQ / MNQ (using QQQ options), ES / MES (using SPY options), and directly on SPY, QQQ, IWM, SPX (SPXW), NDX (NDXP) and RUT (RUTW).
+
+
+QUICK START (2 MINUTES)
+
+1. Open an intraday chart (1 to 15 minutes works best) of NQ1!, MNQ1!, ES1!, MES1!, QQQ or SPY.
+2. Add the indicator. Leave every setting at its default.
+3. Wait a few seconds while it loads about 36 option contracts. The panel's footer shows how many loaded, for example "OPRA 36/36 contracts".
+4. Look at three things:
+   - The REGIME NOW section of the panel: is price above or below the HVL?
+   - The thick teal line (C1, the call wall) above and the thick purple line (P1, the put wall) below.
+   - The orange dashed line (HVL) and the shaded band around it (the transition zone).
+5. Read the rest of this guide once, so you know what each part means and what it cannot tell you.
+
+
+THE IDEA IN ONE MINUTE
+
+When traders buy or sell options, market makers ("dealers") usually take the other side and then hedge with the underlying to stay neutral. How they hedge depends on gamma: how fast an option's delta changes as price moves.
+
+- Positive gamma (dealers long options): to stay hedged they sell into rallies and buy into dips. Their hedging leans against moves, so ranges tend to be tighter and moves calmer.
+- Negative gamma (dealers short options): to stay hedged they buy into rallies and sell into dips. Their hedging adds to moves, so ranges tend to widen and moves can speed up.
+
+The price where the total switches from one to the other is the gamma flip, shown here as the HVL (high volatility level). Above it, hedging tends to dampen moves. Below it, hedging tends to amplify them.
+
+These are tendencies, not rules. Many other things move markets.
+
+
+HOW IT WORKS
+
+1. Contracts. For the chosen expiry, the script builds a strike grid around the underlying's price when the chart loads (12 strikes each side by default) and requests the out-of-the-money calls above and puts below, plus the at-the-money pair. It also requests a smaller grid (4 each side) of the following expiry.
+
+2. Positions. TradingView does not provide open interest for options, so the script uses each contract's traded volume over its last 10 sessions as a proxy for open positions: contracts that traded heavily recently are likely to have positions open.
+
+3. Implied volatility and Greeks. Each contract's implied volatility is solved from its price with the Black-Scholes model (time to 16:00 New York on expiry day, interest rate taken as zero). From it come gamma, vanna, charm and delta.
+
+4. Exposures, in dollars:
+   - GEX (gamma) = gamma x size x 100 x spot² x 1%: dollars of hedging per 1% move.
+   - VEX (vanna) = vanna x size x 100 x spot x 1%: dollars of hedging per 1 point change in implied volatility.
+   - CEX (charm) = charm x size x 100 x spot ÷ 365: dollars of hedging per day that passes.
+   - DEX (delta) = delta x size x 100 x spot: dollar delta.
+
+5. Sign convention. Like most GEX tools, the script assumes dealers are long the calls and short the puts. Call exposure counts as positive and put exposure as negative. This is an assumption: volume does not say who bought and who sold.
+
+6. HVL. Total GEX is recalculated at about 90 hypothetical prices across and beyond the strike range. The HVL is where that total changes sign, taking the crossing nearest to price.
+
+7. Futures conversion. On NQ / ES charts every level is converted from the ETF strike to the futures price with the NQ ÷ QQQ (ES ÷ SPY) ratio. The ratio is averaged over bars where both traded, and frozen while the ETF is closed, so overnight futures moves do not drag the levels around. Labels show both prices, for example "26,300.75 (640)" = futures price (ETF strike).
+
+
+CALCULATION MODES (SETTINGS > 1 · OPTIONS DATA > CALCULATION)
+
+Daily snapshot (prior close) - DEFAULT
+Positions and prices are taken once, at the prior close. The levels, profile and heatmap stay fixed for the whole session, like the open-interest based GEX services. Bar replay shows what was known that morning. This is the mode to use if you want levels that don't move.
+
+Scheduled snapshots (prior close + set times)
+The same as Daily snapshot until the first set time. Then, at each set time (default 09:45, 12:00, 14:00 and 15:30 New York), the levels are recalculated once, using today's volume so far plus the previous sessions, priced at that moment. Between set times nothing moves. The panel header shows which snapshot is in use, for example "SNAPSHOT 14:00 NY".
+- Set times are read from 15-minute option bars, so use quarter hours (09:45, 10:00, 10:15 ...).
+- The underlying price at each set time comes from your chart. It is exact on charts of 15 minutes or less.
+
+Live (today's volume and price)
+Today's running volume and the live price. It changes on every bar, by design. In bar replay it can see the rest of that day's data, so use one of the snapshot modes for replay.
+
+
+CHOOSING THE EXPIRY (SETTINGS > 1 · OPTIONS DATA > EXPIRY)
+
+- 0DTE (default): today's expiry. After 16:15 New York, and at weekends, it moves to the next trading day's expiry. So at the 18:00 futures open you see the next day's options, and the panel shows "1DTE" until midnight.
+- Next trading day.
+- This week's Friday.
+- Monthly (3rd Friday).
+- Custom date: type the expiry as YYMMDD, for example 261218 for 18 December 2026.
+
+The panel header shows the expiry as a DTE tag (days to expiry) and its date code, for example "1DTE 261215" = expires 15 December 2026, plus the time left to 16:00 on that day.
+
+Strike spacing widens automatically for later expiries (x2 up to 8 days out, x5 beyond), so the walls stay inside the strike range.
+
+
+WHAT YOU SEE ON THE CHART
+
+Levels (lines with labels in one column on the right)
+- C1, C2 (teal) - call walls: the strikes with the largest positive net GEX. Often where rallies slow or stall, because dealer hedging there leans against the move. C1 is the largest and is drawn thicker.
+- P1, P2 (purple) - put walls: the strikes with the largest negative net GEX. Often where declines find support, or speed up if they break through.
+- HVL (orange, dashed) - the gamma flip. If it lies outside the strike range, the label reads "HVL (beyond strikes)".
+- cTrans / pTrans (orange, dotted) and the shaded band - the transition zone: around the HVL, total GEX stays small (within 25% of its peak by default). Hedging is weak either way inside the band. cTrans is the top edge, pTrans the bottom edge.
+- Abs γ (blue) - the strike with the most gamma regardless of sign: the biggest hedging activity.
+- EM+ / EM− (pink, dashed) - the expected move: the at-the-money straddle price above and below the prior close (or today's open, or live price). Optional ±0.5x and 1.5x lines.
+- Next C1 / Next P1 (faded, dashed) - the walls of the following expiry.
+- Optional: D+ / D− (largest call / put delta concentrations) and the largest vanna and charm strikes.
+
+When several levels sit at the same price, their labels merge into one, for example "Next P1 · Abs γ · P1".
+
+Heatmap (behind price)
+Each strike's exposure as a horizontal band: teal for positive, purple for negative. The stronger the strike, the brighter its band. The strongest strikes get a thin glow line.
+
+Profile (right of the last bar)
+One horizontal bar per strike: teal for call exposure and purple for put exposure (or a single net bar per strike). The largest strikes are labelled with their dollar value. You can switch the profile and heatmap to vanna, charm or delta in the settings. The levels always come from gamma.
+
+IV skew curve (right of the profile)
+The implied volatility of each strike for the selected expiry, drawn up and down the price axis: the further right the curve bulges at a price, the higher that strike's IV. On equity indices strikes below price usually carry higher IV than strikes above (puts cost more than calls). Labels show the IV range and the at-the-money IV.
+
+
+THE PANEL, SECTION BY SECTION
+
+Header
+- Status: "SNAPSHOT dd MMM close", "SNAPSHOT HH:mm NY", "LIVE", "CLOSED" or "NO DATA".
+- The underlying's price (and the futures price on NQ / ES charts).
+- Expiry tag and date, and the time left to expiry.
+
+Dealer hedging pressure
+An estimate of which way dealer re-hedging leans from now to the close, from two sources:
+- Charm: as time passes, options lose delta, so dealers adjust their hedges. Measured to the next cash close.
+- Vanna: when implied volatility moves (VXN on Nasdaq, VIX on S&P, RVX on Russell), option deltas change, so dealers adjust again. Measured from today's change in that index.
+The gauge runs from SELL to BUY, and the NET line shows the combined lean in % with both parts in dollars. It is an estimate of hedging flows, not a buy or sell signal.
+
+Gamma / Vanna / Charm cards
+- GAMMA: "Dampening" when price is above the HVL, "Amplifying" when below. Underneath: total GEX of the snapshot, and how far price is from the HVL in points.
+- VANNA: buy or sell pressure from today's implied volatility change, total VEX, and the change in the volatility index.
+- CHARM: buy or sell pressure from time passing, total CEX, and the estimated flow to the close.
+
+Regime now
+A plain-language summary that updates with price while the levels stay fixed:
+- Line 1: POSITIVE GAMMA (above HVL) or NEGATIVE GAMMA (below HVL), with tags such as "transition zone", "near flip" (within a quarter of the expected move) or "at/above C1".
+- Line 2: distance from the HVL in points, and in multiples of the expected move.
+- Line 3: what that regime usually means for price behaviour.
+- Line 4: the price at which the regime would switch.
+- Line 5: where C1 and P1 are relative to price.
+- Line 6: the detailed zone (Positive extension, Positive, Positive transition, Negative transition, Negative, Negative extension).
+Colour: teal above the HVL, purple below, amber inside the transition band.
+
+Level ladder
+Every level from top to bottom with its futures price, its ETF strike in brackets, and its distance from price. The "► spot" row shows where price sits among them.
+
+Data note (footer)
+How many contracts loaded (for example 36/36), total volume, which expiries are used, the at-the-money IV, and how size is measured in the current mode.
+
+⟳ note
+If price moves far from the strike grid, or the expiry rolls while the chart stays open, a red note asks you to reload. Re-add the indicator, change any input, or refresh the chart, and the grid re-centres. TradingView only lets a script use, on live bars, the symbols it already loaded when the chart opened, so the grid cannot re-centre by itself.
+
+
+HOW TO READ IT - A SIMPLE ROUTINE
+
+1. Before the open: note the regime (above or below the HVL), C1, P1 and the transition band.
+2. Above the HVL (positive gamma): expect calmer, mean-reverting trade. C1 is the first area where rallies tend to slow, and dips toward the HVL tend to be absorbed.
+3. Below the HVL (negative gamma): expect wider ranges and faster moves. P1 is the main area where declines may slow, but a clean break below it can extend.
+4. Inside the transition band: hedging is weak either way. Price often chops here until it leaves the band.
+5. Use EM+ / EM− for the size of a typical day: the straddle-implied range.
+6. Check the hedging pressure gauge for the direction of charm and vanna flows into the close.
+
+Always combine it with your own analysis and risk management. These levels describe positioning estimates. They don't predict direction.
+
+
+FREQUENTLY ASKED QUESTIONS
+
+Do the levels move during the day?
+In Daily snapshot mode, no. They are calculated once from the prior close. Only the futures-price labels can shift by a few points during cash hours as the futures / ETF ratio is averaged. In Scheduled mode they step at each set time. In Live mode they move on every bar.
+
+Which expiry is shown at the 18:00 New York futures open with 0DTE?
+The next trading day's expiry (Monday's on Friday evening and at weekends), priced from the close that just happened.
+
+Why is there no HVL line?
+Total GEX did not change sign across the search range: it is positive or negative everywhere near price. The panel then says "HVL below X" or "HVL above X".
+
+Why do some walls sit far from price?
+They are where the most exposure is. Far-out walls are more common with longer expiries. Lower "Strikes each side" to focus near price.
+
+The footer shows fewer contracts than requested (for example 30/36).
+Some strikes did not trade in the snapshot session, or the expiry has no contract at that strike (for example a holiday). Use Custom date for holiday weeks.
+
+TradingView says there are too many requests.
+Pine allows about 40 requested symbols. The default 12 + 4 strikes uses 39. Lower "Strikes each side" or "Next-expiry strikes".
+
+Can I use it on a daily chart?
+No. It needs an intraday chart, and the panel tells you so.
+
+
+SETTINGS
+
+1 · Options data
+- Options underlying: Auto (from the chart) or Custom (any symbol and option root).
+- Strikes each side of spot (12) and next-expiry strikes each side (4, or 0 to turn off).
+- Strike spacing: 0 = automatic.
+- Expiry and Custom date (YYMMDD).
+- Calculation: Daily snapshot, Scheduled snapshots or Live.
+- Snapshot: positions = volume of the last N sessions (10).
+- Snapshot times: four New York times, each with a tick box.
+- Futures / ETF ratio smoothing (30 bars).
+- Ignore option prices below (0.05) for the skew curve.
+- Expiries used: selected + next combined, selected only, or next only.
+- Exposure shown in heatmap / profile: GEX, VEX, CEX or DEX.
+
+2 · Heatmap - show / hide, length, colours, strongest opacity, contrast, soft edges, fade toward the past, glow lines.
+
+3 · Profile and skew - show / hide, calls and puts or net, width, gap, opacity, axis line, labels on the largest strikes, skew curve on / off with its labels, width, gap, colour and line width.
+
+4 · Levels - each level on / off (walls and how many per side, HVL, transition lines and shading, absolute gamma, expected move and its extra multiples, next-expiry walls, delta, vanna and charm strikes), the expected-move centre, the transition threshold (25% of peak), colours, line widths and styles, and where lines start.
+
+5 · Labels - on / off, right or left side, size, text colour (black by default), coloured backgrounds and their opacity, prices on / off, merging of labels at the same price.
+
+6 · Panel - on / off, position (8 choices), text size, White / Dark / Custom theme, coloured status words, tinted ladder rows, and each section on / off (header, hedging pressure gauge, cards, regime now, level ladder, data note).
+
+
+LIMITATIONS - PLEASE READ
+
+- No open interest: TradingView does not provide options open interest, so positions are estimated from recent volume. Services with open-interest data can show different levels.
+- Sign assumption: dealers are assumed long calls and short puts. On some days customers sell calls or buy puts in size, and the real picture differs.
+- Snapshot timing: levels reflect positioning at the prior close (or the last set time). Large new trades during the day are not seen until the next snapshot.
+- Single-expiry focus: only the selected expiry and the one after it are used, not every expiry.
+- Model: Black-Scholes with zero interest rate and no dividends. Fine for short-dated options, less precise far out.
+- Data plan: option data availability and delay depend on your TradingView plan. If contracts do not load, the panel shows NO DATA.
+- The HVL and walls are zones, not exact prices.
+
+
+GOOD TO KNOW
+
+- Designed for index futures (NQ, ES and micros) and their ETFs, on intraday charts.
+- Labels show futures price and ETF strike, for example "26,300.75 (640)".
+- The script requests about 39 symbols, so it can take a few seconds to load.
+- Statistics and exposures describe estimated positioning. They are not predictions and not trade recommendations. Past behaviour does not guarantee future results.
+
+This script is for education and research. It is not financial advice.

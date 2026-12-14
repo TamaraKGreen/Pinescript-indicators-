@@ -42,3 +42,31 @@ because each publication must explain itself without the others.
 - VIX futures rows (`CBOE:VX1!`, `CBOE:VX2!`) may need Cboe futures data on the viewer's plan. The descriptions
   explain that "—" means a symbol is unavailable.
 - SDEX, TDEX and VOLI have shorter histories than VIX. The descriptions say so.
+
+---
+
+## GEX Dashboard (guide file: `6 - GEX Dashboard.txt`)
+
+**Title and settings**
+- Publish dialog title: "GEX Dashboard", matching the `indicator()` title. Don't add words like "PRO", "Real", "Accurate" or emojis.
+- Publish as **open source**. The description explains the method, and open source avoids questions about hidden logic.
+- Category: **Volatility** (or Indicators > Options). Suggested tags: GEX, gamma exposure, options, dealer hedging,
+  vanna, charm, implied volatility, NQ, ES, QQQ, SPY.
+
+**Chart screenshot**
+- Remove other indicators first. The MACD pane in your current layout must go, because the chart should show only this script.
+- NQ1! (or MNQ1!) on 5 minutes, during or just after cash hours, so the panel shows data and all 36 contracts load.
+- Keep the defaults: White panel, Daily snapshot, 0DTE. Zoom so the walls, HVL band, profile and skew curve are all visible.
+- No drawings, arrows or text boxes of your own on the chart.
+
+**Description**
+- Paste `6 - GEX Dashboard.txt` as it is. It explains what the script does, how it calculates, how to use it,
+  its limitations and what is original about it (volume-based positioning proxy, futures conversion, snapshot modes,
+  regime panel).
+- Don't name other GEX scripts, websites or services in the description. The code is your own, so no credits are needed.
+- No links, social handles or promises. The guide uses descriptive wording ("tends to", "estimate") and ends with a
+  not-financial-advice line. Keep that if you edit it.
+
+**Before pressing Publish**
+- Load it fresh on a clean chart and check that the footer shows "OPRA 36/36" (or close) and that there is no error.
+- If you publish an update later, use "Update" on the same publication rather than a new one.
