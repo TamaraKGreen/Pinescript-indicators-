@@ -11,6 +11,8 @@ indicator("GEX Dashboard", shorttitle = "GEX Dash", overlay = true, max_lines_co
 // - Daily snapshot (default): like open-interest GEX services, positions and prices are taken once, at the prior close,
 //   and the profile and levels stay fixed all session (also in bar replay). TradingView has no open interest for
 //   options, so positions = each contract's volume over its last N sessions (an open-interest proxy).
+//   Scheduled snapshots: the same until the first set time (default 09:45, 12:00, 14:00, 15:30 New York), then a
+//   fresh snapshot at each set time (today's volume so far + the previous sessions), held until the next one.
 //   Live mode instead uses today's running volume and the live price, so it changes on every bar.
 //   Volume does not say who bought or sold.
 // - Sign convention (an assumption, as used by most GEX tools): dealers are long the calls and short the puts.
