@@ -135,7 +135,7 @@ tab_tint  = input.bool(true, "Tint level rows in the level's colour", group = g_
 t_head    = input.bool(true, "Section: header (symbol, spot, expiry)", group = g_T)
 t_gauge   = input.bool(true, "Section: dealer hedging pressure gauge", group = g_T)
 t_cards   = input.bool(true, "Section: gamma / vanna / charm cards", group = g_T)
-t_zone    = input.bool(true, "Section: zone", group = g_T)
+t_zone    = input.bool(true, "Section: regime now (zone, HVL distance, walls)", group = g_T)
 t_ladder  = input.bool(true, "Section: level ladder", group = g_T)
 t_foot    = input.bool(true, "Section: data note", group = g_T)
 
@@ -670,32 +670,34 @@ if barstate.islast or barstate.islastconfirmedhistory
         den = math.abs(charmFlow) + math.abs(vannaFlow)
         bias = den > 0 ? (charmFlow + vannaFlow) / den : 0.0
 
-        // ---- zone ----
+        // ---- zone (uses the chart's live price converted to underlying units, so the regime updates intraday) ----
+        sNow = sameSym ? close : not na(ratio) and ratio > 0 ? close / ratio : S
         string zone = ""
         string zoneTxt = ""
         color zoneCol = c_dim
         if na(flip)
-            zone := totG >= 0 ? "POSITIVE GAMMA" : "NEGATIVE GAMMA"
+            zPos = str.startswith(hvlNote, "HVL below") ? true : str.startswith(hvlNote, "HVL above") ? false : totG >= 0
+            zone := zPos ? "POSITIVE GAMMA" : "NEGATIVE GAMMA"
             zoneTxt := hvlNote
-            zoneCol := totG >= 0 ? c_pos : c_neg
+            zoneCol := zPos ? c_pos : c_neg
         else
-            if not na(C1) and S >= C1
+            if not na(C1) and sNow >= C1
                 zone := "POSITIVE EXTENSION"
                 zoneTxt := "at / above call wall C1"
                 zoneCol := c_pos
-            else if S >= flip and (na(cTr) or S >= cTr)
+            else if sNow >= flip and (na(cTr) or sNow >= cTr)
                 zone := "POSITIVE"
                 zoneTxt := "above HVL and cTrans: hedging dampens moves"
                 zoneCol := c_pos
-            else if S >= flip
+            else if sNow >= flip
                 zone := "POSITIVE TRANSITION"
                 zoneTxt := "between HVL and cTrans: weak hedging"
                 zoneCol := c_flip
-            else if na(pTr) or S > pTr
+            else if na(pTr) or sNow > pTr
                 zone := "NEGATIVE TRANSITION"
                 zoneTxt := "between pTrans and HVL: weak hedging"
                 zoneCol := c_flip
-            else if na(P1) or S > P1
+            else if na(P1) or sNow > P1
                 zone := "NEGATIVE"
                 zoneTxt := "below pTrans: hedging amplifies moves"
                 zoneCol := c_neg
@@ -703,6 +705,29 @@ if barstate.islast or barstate.islastconfirmedhistory
                 zone := "NEGATIVE EXTENSION"
                 zoneTxt := "at / below put wall P1"
                 zoneCol := c_neg
+
+        // ---- regime now (plain-language read of where price sits against the HVL) ----
+        bool posNow = na(flip) ? zoneCol == c_pos : sNow >= flip
+        bool inTr = zoneCol == c_flip
+        string rTag = inTr ? " · transition zone" : zone == "POSITIVE EXTENSION" ? " · at/above C1" : zone == "NEGATIVE EXTENSION" ? " · at/below P1" : ""
+        if not na(flip) and not na(straddle) and math.abs(sNow - flip) < 0.25 * straddle
+            rTag += " · near flip"
+        string rHead = "REGIME NOW · " + (posNow ? "POSITIVE GAMMA (above HVL)" : "NEGATIVE GAMMA (below HVL)") + rTag
+        string rDist = hvlNote
+        if not na(flip)
+            dPts = (sNow - flip) * ratio
+            rDist := "Spot " + (dPts >= 0 ? "+" : "−") + str.tostring(math.abs(dPts), format.mintick) + " pts from HVL " + f_px(flip)
+            if not na(straddle) and straddle > 0
+                rDist += " · " + str.tostring(math.abs(sNow - flip) / straddle, "0.0") + "× expected move"
+        string rRead = inTr ? "Hedging is weak here: little help either way until price clears " + (posNow ? "cTrans" : "pTrans") + "." :
+             posNow ? "Dealer hedging leans against moves: dips bought, rallies sold, ranges tend to stay tight." :
+             "Dealer hedging adds to moves: falls can speed up, ranges widen."
+        string rFlip = na(flip) ? (posNow ? "No sign change near spot: the regime stays positive across the strike range." : "No sign change near spot: the regime stays negative across the strike range.") :
+             posNow ? "Below " + f_px(flip) + " the regime turns negative (moves amplified)." :
+             "Above " + f_px(flip) + " the regime turns positive (moves dampened)."
+        string rWalls = "Walls: C1 " + (na(C1) ? "n/a" : f_px(C1)) + (na(C1) ? "" : sNow >= C1 ? " below" : " above") +
+             " · P1 " + (na(P1) ? "n/a" : f_px(P1)) + (na(P1) ? "" : sNow <= P1 ? " above" : " below")
+        color rCol = inTr ? c_sAmb : posNow ? c_sPos : c_sNeg
 
 
         // ===============================================================================================================
@@ -913,23 +938,22 @@ if barstate.islast or barstate.islastconfirmedhistory
                 r += 1
                 vState = math.abs(ivChg) < 0.05 or vannaFlow == 0 ? "Neutral" : vannaFlow > 0 ? "Buy pressure" : "Sell pressure"
                 cState = charmFlow == 0 ? "Neutral" : charmFlow > 0 ? "Buy pressure" : "Sell pressure"
-                f_c(0, r, totG >= 0 ? "Dampening" : "Amplifying", totG >= 0 ? c_sPos : c_sNeg, c_card, tbig, text.align_left)
+                f_c(0, r, posNow ? "Dampening" : "Amplifying", posNow ? c_sPos : c_sNeg, c_card, tbig, text.align_left)
                 f_c(1, r, vState, vState == "Neutral" ? c_txt : vannaFlow > 0 ? c_sUp : c_sDn, c_card, tbig, text.align_left)
                 f_c(2, r, cState, charmFlow == 0 ? c_txt : charmFlow > 0 ? c_sUp : c_sDn, c_card, tbig, text.align_left)
                 r += 1
-                f_c(0, r, "GEX " + f_money(totG), c_txt, c_card, tsz, text.align_left)
+                f_c(0, r, (snap ? "GEX (snap) " : "GEX ") + f_money(totG), c_txt, c_card, tsz, text.align_left)
                 f_c(1, r, "VEX " + f_money(totV), c_txt, c_card, tsz, text.align_left)
                 f_c(2, r, "CEX " + f_money(totC), c_txt, c_card, tsz, text.align_left)
                 r += 1
-                gDet = na(flip) ? hvlNote : "spot " + (S >= flip ? "+" : "−") + str.tostring(math.abs(S - flip) * ratio, format.mintick) + " vs HVL"
+                gDet = na(flip) ? hvlNote : "spot " + (sNow >= flip ? "+" : "−") + str.tostring(math.abs(sNow - flip) * ratio, format.mintick) + " vs HVL"
                 vDet = na(vixNow) ? volName + " n/a" : volName + " " + (ivChg >= 0 ? "+" : "−") + str.tostring(math.abs(ivChg), "0.00") + (ivChg < 0 ? " IV falling" : ivChg > 0 ? " IV rising" : "")
                 f_c(0, r, gDet, c_dim, c_card, tsz, text.align_left)
                 f_c(1, r, vDet, c_dim, c_card, tsz, text.align_left)
                 f_c(2, r, "to close " + f_money(charmFlow), c_dim, c_card, tsz, text.align_left)
                 r += 1
             if t_zone
-                zc = zoneCol == c_pos ? c_sPos : zoneCol == c_neg ? c_sNeg : zoneCol == c_flip ? c_sAmb : c_txt
-                f_wide(r, "ZONE · " + zone + "\n" + zoneTxt, zc, c_bg, tsz, text.align_left)
+                f_wide(r, rHead + "\n" + rDist + "\n" + rRead + "\n" + rFlip + "\n" + rWalls + "\nZone: " + zone + " (" + zoneTxt + ")", rCol, c_bg, tsz, text.align_left)
                 r += 1
             if t_ladder
                 f_c(0, r, "LEVEL", c_dim, c_bg, tsz, text.align_left)
