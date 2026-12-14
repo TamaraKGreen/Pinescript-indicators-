@@ -577,13 +577,18 @@ if barstate.islast or barstate.islastconfirmedhistory
             nxP := na(jy) ? na : array.get(ks, jy)
 
         // ---- HVL (gamma flip) and transition zone: total GEX re-computed at hypothetical spots ----
-        NG = 60
+        // HVL search: total GEX re-computed at hypothetical spots. The search runs 75% of the strike range beyond each
+        // end, because when one side's volume dominates (usually puts) the sign change sits outside the strikes fetched
+        NG = 90
         kLo = array.get(ks, 0)
         kHi = array.get(ks, m - 1)
+        span = kHi - kLo
+        xLo = math.max(kLo - 0.75 * span, 0.5 * kLo)
+        xHi = kHi + 0.75 * span
         array<float> gx = array.new<float>()
         array<float> gv = array.new<float>()
         for j = 0 to NG
-            x = kLo + (kHi - kLo) * j / NG
+            x = xLo + (xHi - xLo) * j / NG
             gsum = 0.0
             for e = 0 to 1
                 inc = e == 0 ? inc0 : inc1
@@ -609,6 +614,16 @@ if barstate.islast or barstate.islastconfirmedhistory
                 if na(flip) or math.abs(cand - S) < math.abs(flip - S)
                     flip := cand
                     jf := j
+        // no sign change anywhere in the search: say which side the flip lies on
+        string hvlNote = ""
+        if na(flip)
+            allPos = true
+            allNeg = true
+            for j = 0 to NG
+                allPos := allPos and array.get(gv, j) > 0
+                allNeg := allNeg and array.get(gv, j) < 0
+            hvlNote := allPos ? "HVL below " + f_px(xLo) : allNeg ? "HVL above " + f_px(xHi) : "no HVL found"
+        hvlOut = not na(flip) and (flip < kLo or flip > kHi)
         float pTr = na
         float cTr = na
         if not na(jf)
@@ -661,7 +676,7 @@ if barstate.islast or barstate.islastconfirmedhistory
         color zoneCol = c_dim
         if na(flip)
             zone := totG >= 0 ? "POSITIVE GAMMA" : "NEGATIVE GAMMA"
-            zoneTxt := "no HVL inside the strikes covered"
+            zoneTxt := hvlNote
             zoneCol := totG >= 0 ? c_pos : c_neg
         else
             if not na(C1) and S >= C1
@@ -813,7 +828,7 @@ if barstate.islast or barstate.islastconfirmedhistory
             f_lv(lN, lK, lC, lP, pTr, "pTrans", c_flip, sOther, w_other, 30, lnA, lnB)
             f_lv(lN, lK, lC, lP, cTr, "cTrans", c_flip, sOther, w_other, 30, lnA, lnB)
         if show_hvl and not na(flip)
-            f_lv(lN, lK, lC, lP, flip, "HVL", c_flip, sHvl, w_main, 5, lnA, lnB)
+            f_lv(lN, lK, lC, lP, flip, hvlOut ? "HVL (beyond strikes)" : "HVL", c_flip, sHvl, w_main, 5, lnA, lnB)
         if show_wall
             for r = 0 to math.min(n_walls, array.size(cW)) - 1
                 f_lv(lN, lK, lC, lP, array.get(cW, r), "C" + str.tostring(r + 1), color.new(c_cw, r == 0 ? 0 : 35), r == 0 ? sMain : sOther, r == 0 ? w_main : w_other, 10 + r, lnA, lnB)
@@ -906,7 +921,7 @@ if barstate.islast or barstate.islastconfirmedhistory
                 f_c(1, r, "VEX " + f_money(totV), c_txt, c_card, tsz, text.align_left)
                 f_c(2, r, "CEX " + f_money(totC), c_txt, c_card, tsz, text.align_left)
                 r += 1
-                gDet = na(flip) ? "no HVL in range" : "spot " + (S >= flip ? "+" : "−") + str.tostring(math.abs(S - flip) * ratio, format.mintick) + " vs HVL"
+                gDet = na(flip) ? hvlNote : "spot " + (S >= flip ? "+" : "−") + str.tostring(math.abs(S - flip) * ratio, format.mintick) + " vs HVL"
                 vDet = na(vixNow) ? volName + " n/a" : volName + " " + (ivChg >= 0 ? "+" : "−") + str.tostring(math.abs(ivChg), "0.00") + (ivChg < 0 ? " IV falling" : ivChg > 0 ? " IV rising" : "")
                 f_c(0, r, gDet, c_dim, c_card, tsz, text.align_left)
                 f_c(1, r, vDet, c_dim, c_card, tsz, text.align_left)
