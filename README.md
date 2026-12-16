@@ -4,7 +4,7 @@ TradingView indicators for NQ / ES / GC, most with statistics tables built from 
 [`nq-futures-stats-research`](https://github.com/TamaraKGreen/nq-futures-stats-research). Paste a `.txt` file into the
 Pine Editor. The volatility indicators have publishing guides in `Volatility and options/TradingView guides/`.
 
-**91 indicators in 8 folders.** Each table lists the file, the title it shows in TradingView, and its Pine version.
+**92 indicators in 8 folders.** Each table lists the file, the title it shows in TradingView, and its Pine version.
 For where each one's numbers come from, and which have since been corrected by the research, see
 [`STATUS.md`](https://github.com/TamaraKGreen/nq-futures-stats-research/blob/main/STATUS.md) in the research repo.
 
@@ -73,7 +73,7 @@ For where each one's numbers come from, and which have since been corrected by t
 | [`Statistical OHLC Projections HTF.txt`](<StatMap and projections/Statistical OHLC Projections HTF.txt>) | Statistical OHLC Projections | v5 |
 | [`Statmap HTF no like for like lookback.txt`](<StatMap and projections/Statmap HTF no like for like lookback.txt>) | OHLC StatMap (Multi-Timeframe) | v6 |
 
-## Time-based ranges and hourly (17)
+## Time-based ranges and hourly (18)
 
 | File | Title in TradingView | Pine |
 |---|---|---|
@@ -81,6 +81,7 @@ For where each one's numbers come from, and which have since been corrected by t
 | [`4h Candle Curves.txt`](<Time-based ranges and hourly/4h Candle Curves.txt>) | 4H Candle Curves | v6 |
 | [`AM TBR - NQ Stats.txt`](<Time-based ranges and hourly/AM TBR - NQ Stats.txt>) | AM TBR — NQ Stats | v6 |
 | [`DTT Time Based Ranges.txt`](<Time-based ranges and hourly/DTT Time Based Ranges.txt>) | Time Based Ranges | v5 |
+| [`Forming Range Odds.txt`](<Time-based ranges and hourly/Forming Range Odds.txt>) | Forming Range Odds | v6 |
 | [`HTF Candle Stats by Time of Day.txt`](<Time-based ranges and hourly/HTF Candle Stats by Time of Day.txt>) | HTF Candle Stats by Time of Day | v5 |
 | [`Historical High and Lows Statistical Analysis 30min bins.txt`](<Time-based ranges and hourly/Historical High and Lows Statistical Analysis 30min bins.txt>) | Historical High/Lows Statistical Analysis - 30min | v5 |
 | [`Hourly Time Levels.txt`](<Time-based ranges and hourly/Hourly Time Levels.txt>) | Hourly time levels | v5 |
@@ -147,6 +148,12 @@ Edit the generator, not the file, and re-run it after the session research chang
 The statistics tables in `Levels, pivots and VWAP/Daily Floor Pivots.txt` are written by
 `research/pivots/indicator_tables.py` in the research repo (`python3 research/pivots/indicator_tables.py "<path to
 Daily Floor Pivots.txt>"`). It replaces everything from the `TABLE 1` banner to the end of the file.
+
+`Time-based ranges and hourly/Forming Range Odds.txt` is written by `research/ranges/break_context/build_pine_forming.py`
+from the forming-range study (research README section 16). For the range forming now (15m, 30m, 1h, 4h, IB, RTH,
+Asia, London, overnight or daily), at the ¼, ½ and ¾ checkpoints, it shows how often the near side, the far side,
+both or neither went on to extend, how often the range closed beyond the near side, and how much wider the final
+range ended up, for all ranges and for ranges of the same size so far, each next to a random-path baseline.
 
 ## Corrections from the research (16 Dec 2026)
 
