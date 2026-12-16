@@ -459,7 +459,7 @@ if ins[1] and not ins
     midpoint_retest_pct = array.get(stats, 4)
     bullish_close_pct   = array.get(stats, 6)
 
-    stats_table := table.new(table_pos, 3, 20, border_width=1, border_color=color.rgb(64, 64, 64), bgcolor=cell_bg)
+    stats_table := table.new(table_pos, 3, 22, border_width=1, border_color=color.rgb(64, 64, 64), bgcolor=cell_bg)
     row = 0
 
     // Header
@@ -620,6 +620,11 @@ if ib_formed and (ib_high_broken or ib_low_broken) and not table_updated_for_bre
     table.cell(stats_table, 0, row, "Stays in Range", bgcolor=cell_bg, text_color=cell_text, text_size=ts, text_font_family=font.family_monospace)
     table.cell(stats_table, 1, row, str.tostring(stays_pct, "#.#") + "%", bgcolor=cell_bg, text_color=cell_text, text_size=ts, text_font_family=font.family_monospace)
     table.cell(stats_table, 2, row, "", bgcolor=cell_bg, text_color=cell_text, text_size=ts, text_font_family=font.family_monospace)
+    row += 1
+
+    // Research note (nq-futures-stats-research, break_context README sections 1 and 13)
+    table.cell(stats_table, 0, row, "Mostly geometry: a random path from the same close breaks the\nsame side about as often (NQ IB closing in its top third:\n92% up first vs 88% random; ES 89% vs 89%)", bgcolor=cell_bg, text_color=color.gray, text_size=size.tiny, text_font_family=font.family_monospace)
+    table.merge_cells(stats_table, 0, row, 2, row)
 
 // Pending table while IB hasn't formed yet
 if in_rth and not ib_formed and na(stats_table)

@@ -111,7 +111,7 @@ if ins[1] and not ins
     stats_table := table.new(
          position=get_table_position(table_position),
          columns=2,
-         rows=2,
+         rows=3,
          bgcolor=color.white,
          border_color=color.black,
          border_width=1,
@@ -127,5 +127,8 @@ if ins[1] and not ins
     // Second row: white background, black text
     table.cell(stats_table, 0, 1, close > m ? "Closed above midpoint" : "Closed below midpoint", bgcolor=color.white, text_color=color.black, text_size=ts, text_font_family=font.family_monospace)
     table.cell(stats_table, 1, 1, close > m ? "Probability of IB high breakout: 81%" : "Probability of IB low breakout: 74%", bgcolor=color.white, text_color=color.black, text_size=ts, text_font_family=font.family_monospace)
+    // Research note (nq-futures-stats-research, break_context README sections 1 and 13)
+    table.cell(stats_table, 0, 2, "Mostly geometry: a random path from the same close breaks the\nsame side about as often (NQ IB closing in its top third:\n92% up first vs 88% random; ES 89% vs 89%)", bgcolor=color.white, text_color=color.gray, text_size=size.tiny, text_font_family=font.family_monospace)
+    table.merge_cells(stats_table, 0, 2, 1, 2)
 
     offset := 0

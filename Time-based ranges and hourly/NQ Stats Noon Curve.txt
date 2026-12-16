@@ -121,6 +121,8 @@ if show_noon_table and session_id == 0  // Initialize table once
     table.cell(noon_table, 0, 5, "Morning Low (-0.5%): -", bgcolor=color.white, text_color=color.black, text_size=get_text_size(table_text_size), text_font_family=font.family_monospace)
     table.cell(noon_table, 0, 6, "Afternoon High (+1.0%): -", bgcolor=color.white, text_color=color.black, text_size=get_text_size(table_text_size), text_font_family=font.family_monospace)
     table.cell(noon_table, 0, 7, "Afternoon Low (-1.25%): -", bgcolor=color.white, text_color=color.black, text_size=get_text_size(table_text_size), text_font_family=font.family_monospace)
+    // Research note (nq-futures-stats-research, research/volatility README "Session / candle structure")
+    table.cell(noon_table, 0, 8, "Note: the 82% / 72% figures count only days whose high and low\nend up in opposite halves, which is known only at the close.\nKnown at noon: Q2 broke only the Q1 high -> PM new high 66%, new low 22%;\nQ2 broke only the Q1 low -> PM new low 53-57%, new high 19-23%.\nA random walk with the same volatility gives nearly the same.", bgcolor=color.white, text_color=color.gray, text_size=size.tiny, text_font_family=font.family_monospace)
 
 // === Session Management ===
 if is_session_start_levels

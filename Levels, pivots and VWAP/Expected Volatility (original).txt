@@ -10,7 +10,10 @@ indicator("Expected Volatility (Log-Transformed)", overlay = true, max_bars_back
 var g_SESSION = "Session Settings"
 sess_Time = input("1800-1600", "Session Time")
 sess_TimeZone = input("GMT-5", "TimeZone")
-vol_symbol = input.symbol("NASDAQ:VOLI", "Volatility Index Symbol")
+vol_mode = input.string("Auto", "Volatility Index", options = ["Auto", "Custom"], tooltip = "Auto: CBOE:VXN on NQ / MNQ, NASDAQ:VOLI on everything else. VOLI zones are reached much more often on NQ than on ES (1x zone: 42-43% of NQ sessions per side vs 30-31% on ES); VXN gives NQ the same odds VOLI gives ES (25-28%). Source: nq-futures-stats-research, research/volatility README part 2.")
+vol_custom = input.symbol("NASDAQ:VOLI", "Custom Volatility Index Symbol", tooltip = "Used when Volatility Index = Custom.")
+is_nq = syminfo.root == "NQ" or syminfo.root == "MNQ"
+vol_symbol = vol_mode == "Custom" ? vol_custom : is_nq ? "CBOE:VXN" : "NASDAQ:VOLI"
 
 // --- Shading Settings (Borderless Boxes) ---
 var g_SHADING = "Shading Settings"
