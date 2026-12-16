@@ -85,7 +85,7 @@ overall_table_position = input.string('Top Left', 'Table Position', group = 'Ove
 
 overall_show_current = input.bool(true, 'Current Session Info', group = 'Overall Table Sections')
 overall_show_touch_close = input.bool(true, 'Touch & Close Rates', group = 'Overall Table Sections')
-overall_show_continue_reject = input.bool(true, 'Continue & Reject Rates', group = 'Overall Table Sections')
+overall_show_continue_reject = input.bool(true, 'Note on reactions', group = 'Overall Table Sections')
 overall_show_first_touch = input.bool(true, 'First Touch Statistics', group = 'Overall Table Sections')
 overall_show_gz = input.bool(true, 'Golden Zone Statistics', group = 'Overall Table Sections')
 overall_show_close_dist = input.bool(true, 'Daily Close Distribution', group = 'Overall Table Sections')
@@ -739,7 +739,17 @@ t_border = color.gray
 
 // ==================================================================================
 // TABLE 1: OVERALL STATISTICS
+// Numbers from research/pivots/indicator_tables.py in nq-futures-stats-research (corrected: Mondays
+// included, roll days and partial sessions out, NY RTH 09:30-16:00, levels from the prior futures day).
+// Shown for NQ / MNQ, ES / MES and GC / MGC; other symbols get no statistics.
 // ==================================================================================
+
+stat_set = syminfo.root == "NQ" or syminfo.root == "MNQ" ? 0 : syminfo.root == "ES" or syminfo.root == "MES" ? 1 : syminfo.root == "GC" or syminfo.root == "MGC" ? 2 : -1
+f_pick(string nq, string es, string gc) => stat_set == 0 ? nq : stat_set == 1 ? es : stat_set == 2 ? gc : "-"
+f_hd(table t, int c, int r, string s, string sz) => table.cell(t, c, r, s, bgcolor = t_bg_header, text_color = t_text_header, text_halign = text.align_center, text_size = sz)
+f_lt(table t, int c, int r, string s, string sz) => table.cell(t, c, r, s, bgcolor = t_bg_cell, text_color = t_text_cell, text_halign = text.align_left, text_size = sz)
+f_ct(table t, int c, int r, string s, string sz) => table.cell(t, c, r, s, bgcolor = t_bg_cell, text_color = t_text_cell, text_halign = text.align_center, text_size = sz)
+f_bg(table t, int c, int r, string s, string sz, color b) => table.cell(t, c, r, s, bgcolor = b, text_color = t_text_cell, text_halign = text.align_center, text_size = sz)
 
 overall_row_count = 1
 if overall_show_current
@@ -747,9 +757,9 @@ if overall_show_current
 if overall_show_touch_close
     overall_row_count += 3
 if overall_show_continue_reject
-    overall_row_count += 3
+    overall_row_count += 1
 if overall_show_first_touch
-    overall_row_count += 5
+    overall_row_count += 3
 if overall_show_gz
     overall_row_count += 4
 if overall_show_close_dist
@@ -761,230 +771,162 @@ var table overall_t = table.new(position = overall_pos, columns = 8, rows = over
 
 if barstate.islast and overall_table_show
     overall_row = 0
-    
-    // Header
     table.merge_cells(overall_t, 0, overall_row, 7, overall_row)
-    table.cell(overall_t, 0, overall_row, "OVERALL STATISTICS (2482 Days)", bgcolor = t_bg_header, text_color = t_text_header, text_halign = text.align_center, text_size = overall_table_size)
+    f_hd(overall_t, 0, overall_row, stat_set < 0 ? "Statistics cover NQ, ES and GC futures only" : f_pick("RTH PIVOT STATISTICS · NQ 2010-2026 (4,002 days)", "RTH PIVOT STATISTICS · ES 2011-2026 (3,703 days)", "RTH PIVOT STATISTICS · GC 2013-2026 (3,063 days)"), overall_table_size)
     overall_row += 1
-    
-    // Current Session Info
+
     if overall_show_current
         open_label = look_back == 1 ? "Open (Current):" : "Open (Previous):"
-        
         table.merge_cells(overall_t, 0, overall_row, 1, overall_row)
-        table.cell(overall_t, 0, overall_row, open_label, bgcolor = t_bg_cell, text_color = t_text_cell, text_halign = text.align_left, text_size = overall_table_size)
+        f_lt(overall_t, 0, overall_row, open_label, overall_table_size)
         table.merge_cells(overall_t, 2, overall_row, 7, overall_row)
-        table.cell(overall_t, 2, overall_row, na(opening_zone) ? "N/A" : opening_zone, bgcolor = t_bg_cell, text_color = t_text_cell, text_halign = text.align_left, text_size = overall_table_size)
+        f_lt(overall_t, 2, overall_row, na(opening_zone) ? "N/A" : opening_zone, overall_table_size)
         overall_row += 1
-        
         table.merge_cells(overall_t, 0, overall_row, 1, overall_row)
-        table.cell(overall_t, 0, overall_row, "Now:", bgcolor = t_bg_cell, text_color = t_text_cell, text_halign = text.align_left, text_size = overall_table_size)
+        f_lt(overall_t, 0, overall_row, "Now:", overall_table_size)
         table.merge_cells(overall_t, 2, overall_row, 7, overall_row)
-        table.cell(overall_t, 2, overall_row, current_zone, bgcolor = t_bg_cell, text_color = t_text_cell, text_halign = text.align_left, text_size = overall_table_size)
+        f_lt(overall_t, 2, overall_row, current_zone, overall_table_size)
         overall_row += 1
-        
         table.merge_cells(overall_t, 0, overall_row, 1, overall_row)
-        table.cell(overall_t, 0, overall_row, "Direction:", bgcolor = t_bg_cell, text_color = t_text_cell, text_halign = text.align_left, text_size = overall_table_size)
+        f_lt(overall_t, 0, overall_row, "Direction:", overall_table_size)
         table.merge_cells(overall_t, 2, overall_row, 7, overall_row)
-        table.cell(overall_t, 2, overall_row, session_direction, bgcolor = t_bg_cell, text_color = t_text_cell, text_halign = text.align_left, text_size = overall_table_size)
+        f_lt(overall_t, 2, overall_row, session_direction, overall_table_size)
         overall_row += 1
-    
-    // Touch & Close Rates
+
     if overall_show_touch_close
-        table.cell(overall_t, 0, overall_row, "", bgcolor = t_bg_header, text_color = t_text_header, text_halign = text.align_left, text_size = overall_table_size)
-        table.cell(overall_t, 1, overall_row, "R3", bgcolor = t_bg_header, text_color = t_text_header, text_halign = text.align_center, text_size = overall_table_size)
-        table.cell(overall_t, 2, overall_row, "R2", bgcolor = t_bg_header, text_color = t_text_header, text_halign = text.align_center, text_size = overall_table_size)
-        table.cell(overall_t, 3, overall_row, "R1", bgcolor = t_bg_header, text_color = t_text_header, text_halign = text.align_center, text_size = overall_table_size)
-        table.cell(overall_t, 4, overall_row, "PP", bgcolor = t_bg_header, text_color = t_text_header, text_halign = text.align_center, text_size = overall_table_size)
-        table.cell(overall_t, 5, overall_row, "S1", bgcolor = t_bg_header, text_color = t_text_header, text_halign = text.align_center, text_size = overall_table_size)
-        table.cell(overall_t, 6, overall_row, "S2", bgcolor = t_bg_header, text_color = t_text_header, text_halign = text.align_center, text_size = overall_table_size)
-        table.cell(overall_t, 7, overall_row, "S3", bgcolor = t_bg_header, text_color = t_text_header, text_halign = text.align_center, text_size = overall_table_size)
+        f_hd(overall_t, 0, overall_row, "", overall_table_size)
+        f_hd(overall_t, 1, overall_row, "R3", overall_table_size)
+        f_hd(overall_t, 2, overall_row, "R2", overall_table_size)
+        f_hd(overall_t, 3, overall_row, "R1", overall_table_size)
+        f_hd(overall_t, 4, overall_row, "PP", overall_table_size)
+        f_hd(overall_t, 5, overall_row, "S1", overall_table_size)
+        f_hd(overall_t, 6, overall_row, "S2", overall_table_size)
+        f_hd(overall_t, 7, overall_row, "S3", overall_table_size)
         overall_row += 1
-        
-        table.cell(overall_t, 0, overall_row, "Touch %", bgcolor = t_bg_cell, text_color = t_text_cell, text_halign = text.align_left, text_size = overall_table_size)
-        table.cell(overall_t, 1, overall_row, "5.1%", bgcolor = t_bg_cell, text_color = t_text_cell, text_halign = text.align_center, text_size = overall_table_size)
-        table.cell(overall_t, 2, overall_row, "15.6%", bgcolor = t_bg_cell, text_color = t_text_cell, text_halign = text.align_center, text_size = overall_table_size)
-        table.cell(overall_t, 3, overall_row, "38.9%", bgcolor = t_bg_cell, text_color = t_text_cell, text_halign = text.align_center, text_size = overall_table_size)
-        table.cell(overall_t, 4, overall_row, "57.5%", bgcolor = t_bg_cell, text_color = t_text_cell, text_halign = text.align_center, text_size = overall_table_size)
-        table.cell(overall_t, 5, overall_row, "35.4%", bgcolor = t_bg_cell, text_color = t_text_cell, text_halign = text.align_center, text_size = overall_table_size)
-        table.cell(overall_t, 6, overall_row, "16.1%", bgcolor = t_bg_cell, text_color = t_text_cell, text_halign = text.align_center, text_size = overall_table_size)
-        table.cell(overall_t, 7, overall_row, "7.3%", bgcolor = t_bg_cell, text_color = t_text_cell, text_halign = text.align_center, text_size = overall_table_size)
+        f_lt(overall_t, 0, overall_row, "Touch %", overall_table_size)
+        f_ct(overall_t, 1, overall_row, f_pick("4.3%", "4.1%", "6.1%"), overall_table_size)
+        f_ct(overall_t, 2, overall_row, f_pick("15.3%", "14.1%", "12.8%"), overall_table_size)
+        f_ct(overall_t, 3, overall_row, f_pick("38.7%", "37.9%", "26.6%"), overall_table_size)
+        f_ct(overall_t, 4, overall_row, f_pick("55.7%", "54.4%", "41.6%"), overall_table_size)
+        f_ct(overall_t, 5, overall_row, f_pick("34.2%", "34.0%", "25.1%"), overall_table_size)
+        f_ct(overall_t, 6, overall_row, f_pick("16.0%", "16.2%", "11.8%"), overall_table_size)
+        f_ct(overall_t, 7, overall_row, f_pick("7.3%", "7.3%", "5.6%"), overall_table_size)
         overall_row += 1
-        
-        table.cell(overall_t, 0, overall_row, "Close %", bgcolor = t_bg_cell, text_color = t_text_cell, text_halign = text.align_left, text_size = overall_table_size)
-        table.cell(overall_t, 1, overall_row, "4.6%", bgcolor = t_bg_cell, text_color = t_text_cell, text_halign = text.align_center, text_size = overall_table_size)
-        table.cell(overall_t, 2, overall_row, "15.3%", bgcolor = t_bg_cell, text_color = t_text_cell, text_halign = text.align_center, text_size = overall_table_size)
-        table.cell(overall_t, 3, overall_row, "39.8%", bgcolor = t_bg_cell, text_color = t_text_cell, text_halign = text.align_center, text_size = overall_table_size)
-        table.cell(overall_t, 4, overall_row, "—", bgcolor = t_bg_cell, text_color = t_text_cell, text_halign = text.align_center, text_size = overall_table_size)
-        table.cell(overall_t, 5, overall_row, "36.0%", bgcolor = t_bg_cell, text_color = t_text_cell, text_halign = text.align_center, text_size = overall_table_size)
-        table.cell(overall_t, 6, overall_row, "15.5%", bgcolor = t_bg_cell, text_color = t_text_cell, text_halign = text.align_center, text_size = overall_table_size)
-        table.cell(overall_t, 7, overall_row, "7.0%", bgcolor = t_bg_cell, text_color = t_text_cell, text_halign = text.align_center, text_size = overall_table_size)
+        f_lt(overall_t, 0, overall_row, "Close beyond %", overall_table_size)
+        f_ct(overall_t, 1, overall_row, f_pick("2.5%", "2.3%", "3.9%"), overall_table_size)
+        f_ct(overall_t, 2, overall_row, f_pick("9.6%", "8.9%", "9.7%"), overall_table_size)
+        f_ct(overall_t, 3, overall_row, f_pick("24.6%", "25.4%", "21.0%"), overall_table_size)
+        f_ct(overall_t, 4, overall_row, "-", overall_table_size)
+        f_ct(overall_t, 5, overall_row, f_pick("18.6%", "18.9%", "20.2%"), overall_table_size)
+        f_ct(overall_t, 6, overall_row, f_pick("8.3%", "7.9%", "8.5%"), overall_table_size)
+        f_ct(overall_t, 7, overall_row, f_pick("3.3%", "3.3%", "3.9%"), overall_table_size)
         overall_row += 1
-    
-    // Continue & Reject Rates
+
     if overall_show_continue_reject
-        table.cell(overall_t, 0, overall_row, "", bgcolor = t_bg_header, text_color = t_text_header, text_halign = text.align_left, text_size = overall_table_size)
-        table.cell(overall_t, 1, overall_row, "R3", bgcolor = t_bg_header, text_color = t_text_header, text_halign = text.align_center, text_size = overall_table_size)
-        table.cell(overall_t, 2, overall_row, "R2", bgcolor = t_bg_header, text_color = t_text_header, text_halign = text.align_center, text_size = overall_table_size)
-        table.cell(overall_t, 3, overall_row, "R1", bgcolor = t_bg_header, text_color = t_text_header, text_halign = text.align_center, text_size = overall_table_size)
-        table.cell(overall_t, 4, overall_row, "PP", bgcolor = t_bg_header, text_color = t_text_header, text_halign = text.align_center, text_size = overall_table_size)
-        table.cell(overall_t, 5, overall_row, "S1", bgcolor = t_bg_header, text_color = t_text_header, text_halign = text.align_center, text_size = overall_table_size)
-        table.cell(overall_t, 6, overall_row, "S2", bgcolor = t_bg_header, text_color = t_text_header, text_halign = text.align_center, text_size = overall_table_size)
-        table.cell(overall_t, 7, overall_row, "S3", bgcolor = t_bg_header, text_color = t_text_header, text_halign = text.align_center, text_size = overall_table_size)
+        table.merge_cells(overall_t, 0, overall_row, 7, overall_row)
+        f_ct(overall_t, 0, overall_row, "Reaching a pivot isn't a reaction: price behaves at a pivot as at any level the same distance away", overall_table_size)
         overall_row += 1
-        
-        table.cell(overall_t, 0, overall_row, "Continue %", bgcolor = t_bg_cell, text_color = t_text_cell, text_halign = text.align_left, text_size = overall_table_size)
-        table.cell(overall_t, 1, overall_row, "77.2%", bgcolor = t_bg_cell, text_color = t_text_cell, text_halign = text.align_center, text_size = overall_table_size)
-        table.cell(overall_t, 2, overall_row, "81.6%", bgcolor = t_bg_cell, text_color = t_text_cell, text_halign = text.align_center, text_size = overall_table_size)
-        table.cell(overall_t, 3, overall_row, "81.2%", bgcolor = t_bg_cell, text_color = t_text_cell, text_halign = text.align_center, text_size = overall_table_size)
-        table.cell(overall_t, 4, overall_row, "88.1%", bgcolor = t_bg_cell, text_color = t_text_cell, text_halign = text.align_center, text_size = overall_table_size)
-        table.cell(overall_t, 5, overall_row, "84.9%", bgcolor = t_bg_cell, text_color = t_text_cell, text_halign = text.align_center, text_size = overall_table_size)
-        table.cell(overall_t, 6, overall_row, "83.0%", bgcolor = t_bg_cell, text_color = t_text_cell, text_halign = text.align_center, text_size = overall_table_size)
-        table.cell(overall_t, 7, overall_row, "85.6%", bgcolor = t_bg_cell, text_color = t_text_cell, text_halign = text.align_center, text_size = overall_table_size)
-        overall_row += 1
-        
-        table.cell(overall_t, 0, overall_row, "Reject %", bgcolor = t_bg_cell, text_color = t_text_cell, text_halign = text.align_left, text_size = overall_table_size)
-        table.cell(overall_t, 1, overall_row, "36.2%", bgcolor = t_bg_cell, text_color = t_text_cell, text_halign = text.align_center, text_size = overall_table_size)
-        table.cell(overall_t, 2, overall_row, "41.7%", bgcolor = t_bg_cell, text_color = t_text_cell, text_halign = text.align_center, text_size = overall_table_size)
-        table.cell(overall_t, 3, overall_row, "50.9%", bgcolor = t_bg_cell, text_color = t_text_cell, text_halign = text.align_center, text_size = overall_table_size)
-        table.cell(overall_t, 4, overall_row, "61.7%", bgcolor = t_bg_cell, text_color = t_text_cell, text_halign = text.align_center, text_size = overall_table_size)
-        table.cell(overall_t, 5, overall_row, "62.5%", bgcolor = t_bg_cell, text_color = t_text_cell, text_halign = text.align_center, text_size = overall_table_size)
-        table.cell(overall_t, 6, overall_row, "60.7%", bgcolor = t_bg_cell, text_color = t_text_cell, text_halign = text.align_center, text_size = overall_table_size)
-        table.cell(overall_t, 7, overall_row, "56.1%", bgcolor = t_bg_cell, text_color = t_text_cell, text_halign = text.align_center, text_size = overall_table_size)
-        overall_row += 1
-    
-    // First Touch Statistics
+
     if overall_show_first_touch
-        table.cell(overall_t, 0, overall_row, "", bgcolor = t_bg_header, text_color = t_text_header, text_halign = text.align_left, text_size = overall_table_size)
-        table.cell(overall_t, 1, overall_row, "R3", bgcolor = t_bg_header, text_color = t_text_header, text_halign = text.align_center, text_size = overall_table_size)
-        table.cell(overall_t, 2, overall_row, "R2", bgcolor = t_bg_header, text_color = t_text_header, text_halign = text.align_center, text_size = overall_table_size)
-        table.cell(overall_t, 3, overall_row, "R1", bgcolor = t_bg_header, text_color = t_text_header, text_halign = text.align_center, text_size = overall_table_size)
-        table.cell(overall_t, 4, overall_row, "PP", bgcolor = t_bg_header, text_color = t_text_header, text_halign = text.align_center, text_size = overall_table_size)
-        table.cell(overall_t, 5, overall_row, "S1", bgcolor = t_bg_header, text_color = t_text_header, text_halign = text.align_center, text_size = overall_table_size)
-        table.cell(overall_t, 6, overall_row, "S2", bgcolor = t_bg_header, text_color = t_text_header, text_halign = text.align_center, text_size = overall_table_size)
-        table.cell(overall_t, 7, overall_row, "S3", bgcolor = t_bg_header, text_color = t_text_header, text_halign = text.align_center, text_size = overall_table_size)
+        f_hd(overall_t, 0, overall_row, "", overall_table_size)
+        f_hd(overall_t, 1, overall_row, "R3", overall_table_size)
+        f_hd(overall_t, 2, overall_row, "R2", overall_table_size)
+        f_hd(overall_t, 3, overall_row, "R1", overall_table_size)
+        f_hd(overall_t, 4, overall_row, "PP", overall_table_size)
+        f_hd(overall_t, 5, overall_row, "S1", overall_table_size)
+        f_hd(overall_t, 6, overall_row, "S2", overall_table_size)
+        f_hd(overall_t, 7, overall_row, "S3", overall_table_size)
         overall_row += 1
-        
-        table.cell(overall_t, 0, overall_row, "1st Touch %", bgcolor = t_bg_cell, text_color = t_text_cell, text_halign = text.align_left, text_size = overall_table_size)
-        table.cell(overall_t, 1, overall_row, "5.1%", bgcolor = t_bg_cell, text_color = t_text_cell, text_halign = text.align_center, text_size = overall_table_size)
-        table.cell(overall_t, 2, overall_row, "10.8%", bgcolor = t_bg_cell, text_color = t_text_cell, text_halign = text.align_center, text_size = overall_table_size)
-        table.cell(overall_t, 3, overall_row, "26.0%", bgcolor = t_bg_cell, text_color = t_text_cell, text_halign = text.align_center, text_size = overall_table_size)
-        table.cell(overall_t, 4, overall_row, "37.1%", bgcolor = t_bg_cell, text_color = t_text_cell, text_halign = text.align_center, text_size = overall_table_size)
-        table.cell(overall_t, 5, overall_row, "10.9%", bgcolor = t_bg_cell, text_color = t_text_cell, text_halign = text.align_center, text_size = overall_table_size)
-        table.cell(overall_t, 6, overall_row, "1.9%", bgcolor = t_bg_cell, text_color = t_text_cell, text_halign = text.align_center, text_size = overall_table_size)
-        table.cell(overall_t, 7, overall_row, "0.6%", bgcolor = t_bg_cell, text_color = t_text_cell, text_halign = text.align_center, text_size = overall_table_size)
+        f_lt(overall_t, 0, overall_row, "1st touch %", overall_table_size)
+        f_ct(overall_t, 1, overall_row, f_pick("0.5%", "0.9%", "2.7%"), overall_table_size)
+        f_ct(overall_t, 2, overall_row, f_pick("4.2%", "4.4%", "6.6%"), overall_table_size)
+        f_ct(overall_t, 3, overall_row, f_pick("24.7%", "24.4%", "18.3%"), overall_table_size)
+        f_ct(overall_t, 4, overall_row, f_pick("41.4%", "40.0%", "33.1%"), overall_table_size)
+        f_ct(overall_t, 5, overall_row, f_pick("15.8%", "15.6%", "15.6%"), overall_table_size)
+        f_ct(overall_t, 6, overall_row, f_pick("4.0%", "4.6%", "5.8%"), overall_table_size)
+        f_ct(overall_t, 7, overall_row, f_pick("1.4%", "1.5%", "2.3%"), overall_table_size)
         overall_row += 1
-        
-        table.cell(overall_t, 0, overall_row, "1st→Continue", bgcolor = t_bg_cell, text_color = t_text_cell, text_halign = text.align_left, text_size = overall_table_size)
-        table.cell(overall_t, 1, overall_row, "77.2%", bgcolor = t_bg_cell, text_color = t_text_cell, text_halign = text.align_center, text_size = overall_table_size)
-        table.cell(overall_t, 2, overall_row, "73.4%", bgcolor = t_bg_cell, text_color = t_text_cell, text_halign = text.align_center, text_size = overall_table_size)
-        table.cell(overall_t, 3, overall_row, "72.6%", bgcolor = t_bg_cell, text_color = t_text_cell, text_halign = text.align_center, text_size = overall_table_size)
-        table.cell(overall_t, 4, overall_row, "84.0%", bgcolor = t_bg_cell, text_color = t_text_cell, text_halign = text.align_center, text_size = overall_table_size)
-        table.cell(overall_t, 5, overall_row, "95.6%", bgcolor = color.new(color.green, 80), text_color = t_text_cell, text_halign = text.align_center, text_size = overall_table_size)
-        table.cell(overall_t, 6, overall_row, "95.8%", bgcolor = color.new(color.green, 80), text_color = t_text_cell, text_halign = text.align_center, text_size = overall_table_size)
-        table.cell(overall_t, 7, overall_row, "100%", bgcolor = color.new(color.green, 80), text_color = t_text_cell, text_halign = text.align_center, text_size = overall_table_size)
+        f_lt(overall_t, 0, overall_row, "Median time", overall_table_size)
+        f_ct(overall_t, 1, overall_row, f_pick("24m", "12m", "14m"), overall_table_size)
+        f_ct(overall_t, 2, overall_row, f_pick("7m", "10m", "10m"), overall_table_size)
+        f_ct(overall_t, 3, overall_row, f_pick("11m", "14m", "18m"), overall_table_size)
+        f_ct(overall_t, 4, overall_row, f_pick("11m", "14m", "18m"), overall_table_size)
+        f_ct(overall_t, 5, overall_row, f_pick("9m", "12m", "20m"), overall_table_size)
+        f_ct(overall_t, 6, overall_row, f_pick("4m", "4m", "12m"), overall_table_size)
+        f_ct(overall_t, 7, overall_row, f_pick("4m", "4m", "16m"), overall_table_size)
         overall_row += 1
-        
-        table.cell(overall_t, 0, overall_row, "Avg Time", bgcolor = t_bg_cell, text_color = t_text_cell, text_halign = text.align_left, text_size = overall_table_size)
-        table.cell(overall_t, 1, overall_row, "3h 19m", bgcolor = t_bg_cell, text_color = t_text_cell, text_halign = text.align_center, text_size = overall_table_size)
-        table.cell(overall_t, 2, overall_row, "2h 25m", bgcolor = t_bg_cell, text_color = t_text_cell, text_halign = text.align_center, text_size = overall_table_size)
-        table.cell(overall_t, 3, overall_row, "1h 55m", bgcolor = t_bg_cell, text_color = t_text_cell, text_halign = text.align_center, text_size = overall_table_size)
-        table.cell(overall_t, 4, overall_row, "1h 6m", bgcolor = t_bg_cell, text_color = t_text_cell, text_halign = text.align_center, text_size = overall_table_size)
-        table.cell(overall_t, 5, overall_row, "55m", bgcolor = t_bg_cell, text_color = t_text_cell, text_halign = text.align_center, text_size = overall_table_size)
-        table.cell(overall_t, 6, overall_row, "49m", bgcolor = t_bg_cell, text_color = t_text_cell, text_halign = text.align_center, text_size = overall_table_size)
-        table.cell(overall_t, 7, overall_row, "19m", bgcolor = t_bg_cell, text_color = t_text_cell, text_halign = text.align_center, text_size = overall_table_size)
-        overall_row += 1
-        
-        table.cell(overall_t, 0, overall_row, "Multi-Touch", bgcolor = t_bg_cell, text_color = t_text_cell, text_halign = text.align_left, text_size = overall_table_size)
-        table.cell(overall_t, 1, overall_row, "93.7%", bgcolor = t_bg_cell, text_color = t_text_cell, text_halign = text.align_center, text_size = overall_table_size)
-        table.cell(overall_t, 2, overall_row, "94.0%", bgcolor = t_bg_cell, text_color = t_text_cell, text_halign = text.align_center, text_size = overall_table_size)
-        table.cell(overall_t, 3, overall_row, "92.8%", bgcolor = t_bg_cell, text_color = t_text_cell, text_halign = text.align_center, text_size = overall_table_size)
-        table.cell(overall_t, 4, overall_row, "94.9%", bgcolor = t_bg_cell, text_color = t_text_cell, text_halign = text.align_center, text_size = overall_table_size)
-        table.cell(overall_t, 5, overall_row, "93.4%", bgcolor = t_bg_cell, text_color = t_text_cell, text_halign = text.align_center, text_size = overall_table_size)
-        table.cell(overall_t, 6, overall_row, "94.0%", bgcolor = t_bg_cell, text_color = t_text_cell, text_halign = text.align_center, text_size = overall_table_size)
-        table.cell(overall_t, 7, overall_row, "95.0%", bgcolor = t_bg_cell, text_color = t_text_cell, text_halign = text.align_center, text_size = overall_table_size)
-        overall_row += 1
-    
-    // Golden Zone Statistics
+
     if overall_show_gz
         table.merge_cells(overall_t, 0, overall_row, 7, overall_row)
-        table.cell(overall_t, 0, overall_row, "GOLDEN ZONE STATISTICS", bgcolor = t_bg_header, text_color = t_text_header, text_halign = text.align_center, text_size = overall_table_size)
+        f_hd(overall_t, 0, overall_row, "GOLDEN ZONE TOUCH RATES (RTH)", overall_table_size)
         overall_row += 1
-        
-        table.cell(overall_t, 0, overall_row, "Main GZ", bgcolor = t_bg_cell, text_color = t_text_cell, text_halign = text.align_left, text_size = overall_table_size)
         table.merge_cells(overall_t, 1, overall_row, 7, overall_row)
-        table.cell(overall_t, 1, overall_row, "58.5% touch rate", bgcolor = t_bg_cell, text_color = t_text_cell, text_halign = text.align_center, text_size = overall_table_size)
+        f_lt(overall_t, 0, overall_row, "Main GZ", overall_table_size)
+        f_lt(overall_t, 1, overall_row, f_pick("56.9% of days", "56.1% of days", "44.0% of days"), overall_table_size)
         overall_row += 1
-        
-        table.cell(overall_t, 0, overall_row, "Inter-Pivot", bgcolor = t_bg_cell, text_color = t_text_cell, text_halign = text.align_left, text_size = overall_table_size)
-        table.cell(overall_t, 1, overall_row, "PP-R1", bgcolor = t_bg_cell, text_color = t_text_cell, text_halign = text.align_center, text_size = overall_table_size)
-        table.cell(overall_t, 2, overall_row, "60.8%", bgcolor = t_bg_cell, text_color = t_text_cell, text_halign = text.align_center, text_size = overall_table_size)
-        table.cell(overall_t, 3, overall_row, "PP-S1", bgcolor = t_bg_cell, text_color = t_text_cell, text_halign = text.align_center, text_size = overall_table_size)
-        table.cell(overall_t, 4, overall_row, "50.9%", bgcolor = t_bg_cell, text_color = t_text_cell, text_halign = text.align_center, text_size = overall_table_size)
-        table.cell(overall_t, 5, overall_row, "R1-R2", bgcolor = t_bg_cell, text_color = t_text_cell, text_halign = text.align_center, text_size = overall_table_size)
-        table.cell(overall_t, 6, overall_row, "25.2%", bgcolor = t_bg_cell, text_color = t_text_cell, text_halign = text.align_center, text_size = overall_table_size)
-        table.cell(overall_t, 7, overall_row, "S1-S2 24%", bgcolor = t_bg_cell, text_color = t_text_cell, text_halign = text.align_center, text_size = overall_table_size)
+        f_lt(overall_t, 0, overall_row, "Inter-pivot", overall_table_size)
+        f_ct(overall_t, 1, overall_row, "PP-R1", overall_table_size)
+        f_ct(overall_t, 2, overall_row, f_pick("59.7%", "57.1%", "39.2%"), overall_table_size)
+        f_ct(overall_t, 3, overall_row, "PP-S1", overall_table_size)
+        f_ct(overall_t, 4, overall_row, f_pick("48.9%", "47.7%", "38.5%"), overall_table_size)
+        f_ct(overall_t, 5, overall_row, "R1-R2", overall_table_size)
+        f_ct(overall_t, 6, overall_row, f_pick("25.6%", "24.2%", "19.8%"), overall_table_size)
+        f_ct(overall_t, 7, overall_row, "", overall_table_size)
         overall_row += 1
-        
-        table.cell(overall_t, 0, overall_row, "", bgcolor = t_bg_cell, text_color = t_text_cell, text_halign = text.align_left, text_size = overall_table_size)
-        table.cell(overall_t, 1, overall_row, "R2-R3", bgcolor = t_bg_cell, text_color = t_text_cell, text_halign = text.align_center, text_size = overall_table_size)
-        table.cell(overall_t, 2, overall_row, "9.4%", bgcolor = t_bg_cell, text_color = t_text_cell, text_halign = text.align_center, text_size = overall_table_size)
-        table.cell(overall_t, 3, overall_row, "S2-S3", bgcolor = t_bg_cell, text_color = t_text_cell, text_halign = text.align_center, text_size = overall_table_size)
-        table.cell(overall_t, 4, overall_row, "10.5%", bgcolor = t_bg_cell, text_color = t_text_cell, text_halign = text.align_center, text_size = overall_table_size)
-        table.merge_cells(overall_t, 5, overall_row, 7, overall_row)
-        table.cell(overall_t, 5, overall_row, "", bgcolor = t_bg_cell, text_color = t_text_cell, text_halign = text.align_center, text_size = overall_table_size)
+        f_lt(overall_t, 0, overall_row, "Inter-pivot", overall_table_size)
+        f_ct(overall_t, 1, overall_row, "S1-S2", overall_table_size)
+        f_ct(overall_t, 2, overall_row, f_pick("24.1%", "23.9%", "18.2%"), overall_table_size)
+        f_ct(overall_t, 3, overall_row, "R2-R3", overall_table_size)
+        f_ct(overall_t, 4, overall_row, f_pick("8.5%", "7.9%", "9.4%"), overall_table_size)
+        f_ct(overall_t, 5, overall_row, "S2-S3", overall_table_size)
+        f_ct(overall_t, 6, overall_row, f_pick("10.8%", "11.0%", "8.0%"), overall_table_size)
+        f_ct(overall_t, 7, overall_row, "", overall_table_size)
         overall_row += 1
-    
-    // Daily Close Distribution
+
     if overall_show_close_dist
         table.merge_cells(overall_t, 0, overall_row, 7, overall_row)
-        table.cell(overall_t, 0, overall_row, "DAILY CLOSE DISTRIBUTION", bgcolor = t_bg_header, text_color = t_text_header, text_halign = text.align_center, text_size = overall_table_size)
+        f_hd(overall_t, 0, overall_row, "RTH CLOSE DISTRIBUTION", overall_table_size)
         overall_row += 1
-        
-        table.cell(overall_t, 0, overall_row, "Above PP", bgcolor = t_bg_cell, text_color = t_text_cell, text_halign = text.align_left, text_size = overall_table_size)
-        table.cell(overall_t, 1, overall_row, "58.5%", bgcolor = t_bg_cell, text_color = t_text_cell, text_halign = text.align_center, text_size = overall_table_size)
-        table.cell(overall_t, 2, overall_row, "Below PP", bgcolor = t_bg_cell, text_color = t_text_cell, text_halign = text.align_center, text_size = overall_table_size)
-        table.cell(overall_t, 3, overall_row, "41.5%", bgcolor = t_bg_cell, text_color = t_text_cell, text_halign = text.align_center, text_size = overall_table_size)
-        table.cell(overall_t, 4, overall_row, "Above R1", bgcolor = t_bg_cell, text_color = t_text_cell, text_halign = text.align_center, text_size = overall_table_size)
-        table.cell(overall_t, 5, overall_row, "24.5%", bgcolor = t_bg_cell, text_color = t_text_cell, text_halign = text.align_center, text_size = overall_table_size)
-        table.cell(overall_t, 6, overall_row, "Below S1", bgcolor = t_bg_cell, text_color = t_text_cell, text_halign = text.align_center, text_size = overall_table_size)
-        table.cell(overall_t, 7, overall_row, "18.7%", bgcolor = t_bg_cell, text_color = t_text_cell, text_halign = text.align_center, text_size = overall_table_size)
+        f_lt(overall_t, 0, overall_row, "Above PP", overall_table_size)
+        f_ct(overall_t, 1, overall_row, f_pick("58.9%", "58.3%", "51.7%"), overall_table_size)
+        f_lt(overall_t, 2, overall_row, "Above R1", overall_table_size)
+        f_ct(overall_t, 3, overall_row, f_pick("24.6%", "25.4%", "21.0%"), overall_table_size)
+        f_lt(overall_t, 4, overall_row, "Above R2", overall_table_size)
+        f_ct(overall_t, 5, overall_row, f_pick("9.6%", "8.9%", "9.7%"), overall_table_size)
+        f_lt(overall_t, 6, overall_row, "Above R3", overall_table_size)
+        f_ct(overall_t, 7, overall_row, f_pick("2.5%", "2.3%", "3.9%"), overall_table_size)
         overall_row += 1
-        
-        table.cell(overall_t, 0, overall_row, "In GZ", bgcolor = t_bg_cell, text_color = t_text_cell, text_halign = text.align_left, text_size = overall_table_size)
-        table.cell(overall_t, 1, overall_row, "6.3%", bgcolor = t_bg_cell, text_color = t_text_cell, text_halign = text.align_center, text_size = overall_table_size)
-        table.cell(overall_t, 2, overall_row, "Above R2", bgcolor = t_bg_cell, text_color = t_text_cell, text_halign = text.align_center, text_size = overall_table_size)
-        table.cell(overall_t, 3, overall_row, "10.1%", bgcolor = t_bg_cell, text_color = t_text_cell, text_halign = text.align_center, text_size = overall_table_size)
-        table.cell(overall_t, 4, overall_row, "Below S2", bgcolor = t_bg_cell, text_color = t_text_cell, text_halign = text.align_center, text_size = overall_table_size)
-        table.cell(overall_t, 5, overall_row, "8.0%", bgcolor = t_bg_cell, text_color = t_text_cell, text_halign = text.align_center, text_size = overall_table_size)
-        table.cell(overall_t, 6, overall_row, "Above R3", bgcolor = t_bg_cell, text_color = t_text_cell, text_halign = text.align_center, text_size = overall_table_size)
-        table.cell(overall_t, 7, overall_row, "3.1%", bgcolor = t_bg_cell, text_color = t_text_cell, text_halign = text.align_center, text_size = overall_table_size)
+        f_lt(overall_t, 0, overall_row, "Below PP", overall_table_size)
+        f_ct(overall_t, 1, overall_row, f_pick("41.1%", "41.7%", "48.3%"), overall_table_size)
+        f_lt(overall_t, 2, overall_row, "Below S1", overall_table_size)
+        f_ct(overall_t, 3, overall_row, f_pick("18.6%", "18.9%", "20.2%"), overall_table_size)
+        f_lt(overall_t, 4, overall_row, "Below S2", overall_table_size)
+        f_ct(overall_t, 5, overall_row, f_pick("8.3%", "7.9%", "8.5%"), overall_table_size)
+        f_lt(overall_t, 6, overall_row, "In GZ", overall_table_size)
+        f_ct(overall_t, 7, overall_row, f_pick("6.4%", "6.9%", "7.4%"), overall_table_size)
         overall_row += 1
-    
-    // Highest/Lowest Levels Reached
+
     if overall_show_highest_lowest
         table.merge_cells(overall_t, 0, overall_row, 7, overall_row)
-        table.cell(overall_t, 0, overall_row, "HIGHEST/LOWEST LEVELS REACHED", bgcolor = t_bg_header, text_color = t_text_header, text_halign = text.align_center, text_size = overall_table_size)
+        f_hd(overall_t, 0, overall_row, "FURTHEST LEVEL TOUCHED IN RTH (% of days)", overall_table_size)
         overall_row += 1
-        
-        table.cell(overall_t, 0, overall_row, "High Resist", bgcolor = t_bg_cell, text_color = t_text_cell, text_halign = text.align_left, text_size = overall_table_size)
-        table.cell(overall_t, 1, overall_row, "R1", bgcolor = t_bg_cell, text_color = t_text_cell, text_halign = text.align_center, text_size = overall_table_size)
-        table.cell(overall_t, 2, overall_row, "26.0%", bgcolor = t_bg_cell, text_color = t_text_cell, text_halign = text.align_center, text_size = overall_table_size)
-        table.cell(overall_t, 3, overall_row, "R2", bgcolor = t_bg_cell, text_color = t_text_cell, text_halign = text.align_center, text_size = overall_table_size)
-        table.cell(overall_t, 4, overall_row, "10.8%", bgcolor = t_bg_cell, text_color = t_text_cell, text_halign = text.align_center, text_size = overall_table_size)
-        table.cell(overall_t, 5, overall_row, "R3", bgcolor = t_bg_cell, text_color = t_text_cell, text_halign = text.align_center, text_size = overall_table_size)
-        table.cell(overall_t, 6, overall_row, "5.1%", bgcolor = t_bg_cell, text_color = t_text_cell, text_halign = text.align_center, text_size = overall_table_size)
-        table.cell(overall_t, 7, overall_row, "", bgcolor = t_bg_cell, text_color = t_text_cell, text_halign = text.align_center, text_size = overall_table_size)
+        f_lt(overall_t, 0, overall_row, "Highest", overall_table_size)
+        f_ct(overall_t, 1, overall_row, "R1", overall_table_size)
+        f_ct(overall_t, 2, overall_row, f_pick("26.4%", "26.7%", "18.7%"), overall_table_size)
+        f_ct(overall_t, 3, overall_row, "R2", overall_table_size)
+        f_ct(overall_t, 4, overall_row, f_pick("11.3%", "10.6%", "8.7%"), overall_table_size)
+        f_ct(overall_t, 5, overall_row, "R3", overall_table_size)
+        f_ct(overall_t, 6, overall_row, f_pick("4.3%", "4.1%", "6.1%"), overall_table_size)
+        f_ct(overall_t, 7, overall_row, "", overall_table_size)
         overall_row += 1
-        
-        table.cell(overall_t, 0, overall_row, "Low Support", bgcolor = t_bg_cell, text_color = t_text_cell, text_halign = text.align_left, text_size = overall_table_size)
-        table.cell(overall_t, 1, overall_row, "S1", bgcolor = t_bg_cell, text_color = t_text_cell, text_halign = text.align_center, text_size = overall_table_size)
-        table.cell(overall_t, 2, overall_row, "35.4%", bgcolor = t_bg_cell, text_color = t_text_cell, text_halign = text.align_center, text_size = overall_table_size)
-        table.cell(overall_t, 3, overall_row, "S2", bgcolor = t_bg_cell, text_color = t_text_cell, text_halign = text.align_center, text_size = overall_table_size)
-        table.cell(overall_t, 4, overall_row, "1.9%", bgcolor = t_bg_cell, text_color = t_text_cell, text_halign = text.align_center, text_size = overall_table_size)
-        table.cell(overall_t, 5, overall_row, "S3", bgcolor = t_bg_cell, text_color = t_text_cell, text_halign = text.align_center, text_size = overall_table_size)
-        table.cell(overall_t, 6, overall_row, "0.6%", bgcolor = t_bg_cell, text_color = t_text_cell, text_halign = text.align_center, text_size = overall_table_size)
-        table.cell(overall_t, 7, overall_row, "", bgcolor = t_bg_cell, text_color = t_text_cell, text_halign = text.align_center, text_size = overall_table_size)
+        f_lt(overall_t, 0, overall_row, "Lowest", overall_table_size)
+        f_ct(overall_t, 1, overall_row, "S1", overall_table_size)
+        f_ct(overall_t, 2, overall_row, f_pick("20.7%", "20.3%", "17.7%"), overall_table_size)
+        f_ct(overall_t, 3, overall_row, "S2", overall_table_size)
+        f_ct(overall_t, 4, overall_row, f_pick("9.3%", "9.6%", "7.9%"), overall_table_size)
+        f_ct(overall_t, 5, overall_row, "S3", overall_table_size)
+        f_ct(overall_t, 6, overall_row, f_pick("7.3%", "7.3%", "5.6%"), overall_table_size)
+        f_ct(overall_t, 7, overall_row, "", overall_table_size)
         overall_row += 1
 
 // ==================================================================================
@@ -1003,198 +945,496 @@ var table context_t = table.new(position = context_pos, columns = 8, rows = cont
 
 if barstate.islast and context_table_show
     context_row = 0
-    
-    // Header
     table.merge_cells(context_t, 0, context_row, 7, context_row)
-    table.cell(context_t, 0, context_row, "CONTEXT STATISTICS", bgcolor = t_bg_header, text_color = t_text_header, text_halign = text.align_center, text_size = context_table_size)
+    f_hd(context_t, 0, context_row, "CONTEXT STATISTICS (RTH)", context_table_size)
     context_row += 1
-    
-    // Current Opening Zone
+
     if context_show_current_zone
-        table.merge_cells(context_t, 0, context_row, 7, context_row)
         zone_display = na(opening_zone) ? "N/A" : opening_zone
-        table.cell(context_t, 0, context_row, "OPENING ZONE: " + zone_display, bgcolor = color.new(color.blue, 90), text_color = t_text_cell, text_halign = text.align_center, text_size = context_table_size)
+        table.merge_cells(context_t, 0, context_row, 7, context_row)
+        f_bg(context_t, 0, context_row, "OPENING ZONE: " + zone_display, context_table_size, color.new(color.blue, 90))
         context_row += 1
-    
-    // Opening Zone Statistics
-    if context_show_zone_stats and not na(opening_zone)
-        // Different stats based on opening zone
-        if opening_zone == "GZ_TO_R1"
-            table.cell(context_t, 0, context_row, "Occurs:", bgcolor = t_bg_cell, text_color = t_text_cell, text_halign = text.align_left, text_size = context_table_size)
-            table.cell(context_t, 1, context_row, "38.4%", bgcolor = t_bg_cell, text_color = t_text_cell, text_halign = text.align_center, text_size = context_table_size)
-            table.cell(context_t, 2, context_row, "Bull:", bgcolor = t_bg_cell, text_color = t_text_cell, text_halign = text.align_center, text_size = context_table_size)
-            table.cell(context_t, 3, context_row, "50.0%", bgcolor = t_bg_cell, text_color = t_text_cell, text_halign = text.align_center, text_size = context_table_size)
-            table.cell(context_t, 4, context_row, "Bear:", bgcolor = t_bg_cell, text_color = t_text_cell, text_halign = text.align_center, text_size = context_table_size)
-            table.cell(context_t, 5, context_row, "49.6%", bgcolor = t_bg_cell, text_color = t_text_cell, text_halign = text.align_center, text_size = context_table_size)
-            table.merge_cells(context_t, 6, context_row, 7, context_row)
-            table.cell(context_t, 6, context_row, "Balanced", bgcolor = t_bg_cell, text_color = t_text_cell, text_halign = text.align_center, text_size = context_table_size)
+
+    if context_show_zone_stats and not na(opening_zone) and stat_set >= 0
+        if opening_zone == "ABOVE_R3"
+            f_lt(context_t, 0, context_row, "Days:", context_table_size)
+            f_ct(context_t, 1, context_row, f_pick("0.3% (11)", "0.4% (13)", "1.7% (51)"), context_table_size)
+            f_ct(context_t, 2, context_row, "Up close:", context_table_size)
+            f_ct(context_t, 3, context_row, f_pick("45.5%", "53.8%", "52.9%"), context_table_size)
+            f_ct(context_t, 4, context_row, "Down:", context_table_size)
+            f_ct(context_t, 5, context_row, f_pick("54.5%", "46.2%", "47.1%"), context_table_size)
+            f_ct(context_t, 6, context_row, "GZ:", context_table_size)
+            f_ct(context_t, 7, context_row, f_pick("0.0%", "15.4%", "7.8%"), context_table_size)
             context_row += 1
-            
-            table.cell(context_t, 0, context_row, "Levels Hit", bgcolor = t_bg_cell, text_color = t_text_cell, text_halign = text.align_left, text_size = context_table_size)
-            table.cell(context_t, 1, context_row, "R1: 49%", bgcolor = t_bg_cell, text_color = t_text_cell, text_halign = text.align_center, text_size = context_table_size)
-            table.cell(context_t, 2, context_row, "PP: 52.9%", bgcolor = t_bg_cell, text_color = t_text_cell, text_halign = text.align_center, text_size = context_table_size)
-            table.cell(context_t, 3, context_row, "GZ: 56.8%", bgcolor = t_bg_cell, text_color = t_text_cell, text_halign = text.align_center, text_size = context_table_size)
-            table.cell(context_t, 4, context_row, "S1: 21.6%", bgcolor = t_bg_cell, text_color = t_text_cell, text_halign = text.align_center, text_size = context_table_size)
-            table.cell(context_t, 5, context_row, "R2: 16%", bgcolor = t_bg_cell, text_color = t_text_cell, text_halign = text.align_center, text_size = context_table_size)
-            table.cell(context_t, 6, context_row, "S2: 6.3%", bgcolor = t_bg_cell, text_color = t_text_cell, text_halign = text.align_center, text_size = context_table_size)
-            table.cell(context_t, 7, context_row, "R3: 3.6%", bgcolor = t_bg_cell, text_color = t_text_cell, text_halign = text.align_center, text_size = context_table_size)
+            f_hd(context_t, 0, context_row, "", context_table_size)
+            f_hd(context_t, 1, context_row, "R3", context_table_size)
+            f_hd(context_t, 2, context_row, "R2", context_table_size)
+            f_hd(context_t, 3, context_row, "R1", context_table_size)
+            f_hd(context_t, 4, context_row, "PP", context_table_size)
+            f_hd(context_t, 5, context_row, "S1", context_table_size)
+            f_hd(context_t, 6, context_row, "S2", context_table_size)
+            f_hd(context_t, 7, context_row, "S3", context_table_size)
             context_row += 1
-        else if opening_zone == "AT_PP"
-            table.cell(context_t, 0, context_row, "Occurs:", bgcolor = t_bg_cell, text_color = t_text_cell, text_halign = text.align_left, text_size = context_table_size)
-            table.cell(context_t, 1, context_row, "12.8%", bgcolor = t_bg_cell, text_color = t_text_cell, text_halign = text.align_center, text_size = context_table_size)
-            table.cell(context_t, 2, context_row, "Bull:", bgcolor = t_bg_cell, text_color = t_text_cell, text_halign = text.align_center, text_size = context_table_size)
-            table.cell(context_t, 3, context_row, "56.9%", bgcolor = t_bg_cell, text_color = t_text_cell, text_halign = text.align_center, text_size = context_table_size)
-            table.cell(context_t, 4, context_row, "Bear:", bgcolor = t_bg_cell, text_color = t_text_cell, text_halign = text.align_center, text_size = context_table_size)
-            table.cell(context_t, 5, context_row, "43.1%", bgcolor = t_bg_cell, text_color = t_text_cell, text_halign = text.align_center, text_size = context_table_size)
-            table.merge_cells(context_t, 6, context_row, 7, context_row)
-            table.cell(context_t, 6, context_row, "Sl. Bull", bgcolor = t_bg_cell, text_color = t_text_cell, text_halign = text.align_center, text_size = context_table_size)
+            f_lt(context_t, 0, context_row, "Touch %", context_table_size)
+            f_ct(context_t, 1, context_row, f_pick("63.6%", "76.9%", "64.7%"), context_table_size)
+            f_ct(context_t, 2, context_row, f_pick("36.4%", "30.8%", "27.5%"), context_table_size)
+            f_ct(context_t, 3, context_row, f_pick("18.2%", "15.4%", "11.8%"), context_table_size)
+            f_ct(context_t, 4, context_row, f_pick("0.0%", "7.7%", "7.8%"), context_table_size)
+            f_ct(context_t, 5, context_row, f_pick("0.0%", "0.0%", "5.9%"), context_table_size)
+            f_ct(context_t, 6, context_row, f_pick("0.0%", "0.0%", "3.9%"), context_table_size)
+            f_ct(context_t, 7, context_row, f_pick("0.0%", "0.0%", "0.0%"), context_table_size)
             context_row += 1
-            
-            table.cell(context_t, 0, context_row, "Levels Hit", bgcolor = t_bg_cell, text_color = t_text_cell, text_halign = text.align_left, text_size = context_table_size)
-            table.cell(context_t, 1, context_row, "PP: 92.8%", bgcolor = color.new(color.green, 80), text_color = t_text_cell, text_halign = text.align_center, text_size = context_table_size)
-            table.cell(context_t, 2, context_row, "GZ: 90.3%", bgcolor = color.new(color.green, 80), text_color = t_text_cell, text_halign = text.align_center, text_size = context_table_size)
-            table.cell(context_t, 3, context_row, "S1: 38.1%", bgcolor = t_bg_cell, text_color = t_text_cell, text_halign = text.align_center, text_size = context_table_size)
-            table.cell(context_t, 4, context_row, "R1: 36.8%", bgcolor = t_bg_cell, text_color = t_text_cell, text_halign = text.align_center, text_size = context_table_size)
-            table.cell(context_t, 5, context_row, "S2: 14.8%", bgcolor = t_bg_cell, text_color = t_text_cell, text_halign = text.align_center, text_size = context_table_size)
-            table.cell(context_t, 6, context_row, "R2: 11.3%", bgcolor = t_bg_cell, text_color = t_text_cell, text_halign = text.align_center, text_size = context_table_size)
-            table.cell(context_t, 7, context_row, "S3: 6.3%", bgcolor = t_bg_cell, text_color = t_text_cell, text_halign = text.align_center, text_size = context_table_size)
+        else if opening_zone == "R2_TO_R3"
+            f_lt(context_t, 0, context_row, "Days:", context_table_size)
+            f_ct(context_t, 1, context_row, f_pick("1.3% (52)", "1.8% (66)", "4.1% (125)"), context_table_size)
+            f_ct(context_t, 2, context_row, "Up close:", context_table_size)
+            f_ct(context_t, 3, context_row, f_pick("59.6%", "59.1%", "52.8%"), context_table_size)
+            f_ct(context_t, 4, context_row, "Down:", context_table_size)
+            f_ct(context_t, 5, context_row, f_pick("40.4%", "40.9%", "45.6%"), context_table_size)
+            f_ct(context_t, 6, context_row, "GZ:", context_table_size)
+            f_ct(context_t, 7, context_row, f_pick("21.2%", "15.2%", "10.4%"), context_table_size)
             context_row += 1
-        else if opening_zone == "S1_TO_GZ"
-            table.cell(context_t, 0, context_row, "Occurs:", bgcolor = t_bg_cell, text_color = t_text_cell, text_halign = text.align_left, text_size = context_table_size)
-            table.cell(context_t, 1, context_row, "24.2%", bgcolor = t_bg_cell, text_color = t_text_cell, text_halign = text.align_center, text_size = context_table_size)
-            table.cell(context_t, 2, context_row, "Bull:", bgcolor = t_bg_cell, text_color = t_text_cell, text_halign = text.align_center, text_size = context_table_size)
-            table.cell(context_t, 3, context_row, "54.4%", bgcolor = t_bg_cell, text_color = t_text_cell, text_halign = text.align_center, text_size = context_table_size)
-            table.cell(context_t, 4, context_row, "Bear:", bgcolor = t_bg_cell, text_color = t_text_cell, text_halign = text.align_center, text_size = context_table_size)
-            table.cell(context_t, 5, context_row, "45.4%", bgcolor = t_bg_cell, text_color = t_text_cell, text_halign = text.align_center, text_size = context_table_size)
-            table.merge_cells(context_t, 6, context_row, 7, context_row)
-            table.cell(context_t, 6, context_row, "Sl. Bull", bgcolor = t_bg_cell, text_color = t_text_cell, text_halign = text.align_center, text_size = context_table_size)
+            f_hd(context_t, 0, context_row, "", context_table_size)
+            f_hd(context_t, 1, context_row, "R3", context_table_size)
+            f_hd(context_t, 2, context_row, "R2", context_table_size)
+            f_hd(context_t, 3, context_row, "R1", context_table_size)
+            f_hd(context_t, 4, context_row, "PP", context_table_size)
+            f_hd(context_t, 5, context_row, "S1", context_table_size)
+            f_hd(context_t, 6, context_row, "S2", context_table_size)
+            f_hd(context_t, 7, context_row, "S3", context_table_size)
             context_row += 1
-            
-            table.cell(context_t, 0, context_row, "Levels Hit", bgcolor = t_bg_cell, text_color = t_text_cell, text_halign = text.align_left, text_size = context_table_size)
-            table.cell(context_t, 1, context_row, "PP: 63.4%", bgcolor = t_bg_cell, text_color = t_text_cell, text_halign = text.align_center, text_size = context_table_size)
-            table.cell(context_t, 2, context_row, "S1: 57.2%", bgcolor = t_bg_cell, text_color = t_text_cell, text_halign = text.align_center, text_size = context_table_size)
-            table.cell(context_t, 3, context_row, "GZ: 56.6%", bgcolor = t_bg_cell, text_color = t_text_cell, text_halign = text.align_center, text_size = context_table_size)
-            table.cell(context_t, 4, context_row, "S2: 22.0%", bgcolor = t_bg_cell, text_color = t_text_cell, text_halign = text.align_center, text_size = context_table_size)
-            table.cell(context_t, 5, context_row, "R1: 18.3%", bgcolor = t_bg_cell, text_color = t_text_cell, text_halign = text.align_center, text_size = context_table_size)
-            table.cell(context_t, 6, context_row, "S3: 7.7%", bgcolor = t_bg_cell, text_color = t_text_cell, text_halign = text.align_center, text_size = context_table_size)
-            table.cell(context_t, 7, context_row, "R2: 3.0%", bgcolor = t_bg_cell, text_color = t_text_cell, text_halign = text.align_center, text_size = context_table_size)
+            f_lt(context_t, 0, context_row, "Touch %", context_table_size)
+            f_ct(context_t, 1, context_row, f_pick("59.6%", "54.5%", "49.6%"), context_table_size)
+            f_ct(context_t, 2, context_row, f_pick("73.1%", "71.2%", "63.2%"), context_table_size)
+            f_ct(context_t, 3, context_row, f_pick("40.4%", "33.3%", "28.8%"), context_table_size)
+            f_ct(context_t, 4, context_row, f_pick("21.2%", "15.2%", "10.4%"), context_table_size)
+            f_ct(context_t, 5, context_row, f_pick("13.5%", "9.1%", "3.2%"), context_table_size)
+            f_ct(context_t, 6, context_row, f_pick("11.5%", "7.6%", "1.6%"), context_table_size)
+            f_ct(context_t, 7, context_row, f_pick("5.8%", "4.5%", "0.8%"), context_table_size)
             context_row += 1
         else if opening_zone == "R1_TO_R2"
-            table.cell(context_t, 0, context_row, "Occurs:", bgcolor = t_bg_cell, text_color = t_text_cell, text_halign = text.align_left, text_size = context_table_size)
-            table.cell(context_t, 1, context_row, "9.4%", bgcolor = t_bg_cell, text_color = t_text_cell, text_halign = text.align_center, text_size = context_table_size)
-            table.cell(context_t, 2, context_row, "Bull:", bgcolor = t_bg_cell, text_color = t_text_cell, text_halign = text.align_center, text_size = context_table_size)
-            table.cell(context_t, 3, context_row, "58.1%", bgcolor = t_bg_cell, text_color = t_text_cell, text_halign = text.align_center, text_size = context_table_size)
-            table.cell(context_t, 4, context_row, "Bear:", bgcolor = t_bg_cell, text_color = t_text_cell, text_halign = text.align_center, text_size = context_table_size)
-            table.cell(context_t, 5, context_row, "41.0%", bgcolor = t_bg_cell, text_color = t_text_cell, text_halign = text.align_center, text_size = context_table_size)
-            table.merge_cells(context_t, 6, context_row, 7, context_row)
-            table.cell(context_t, 6, context_row, "Bullish", bgcolor = color.new(color.green, 80), text_color = t_text_cell, text_halign = text.align_center, text_size = context_table_size)
+            f_lt(context_t, 0, context_row, "Days:", context_table_size)
+            f_ct(context_t, 1, context_row, f_pick("9.7% (390)", "9.5% (351)", "10.8% (330)"), context_table_size)
+            f_ct(context_t, 2, context_row, "Up close:", context_table_size)
+            f_ct(context_t, 3, context_row, f_pick("56.4%", "59.5%", "51.2%"), context_table_size)
+            f_ct(context_t, 4, context_row, "Down:", context_table_size)
+            f_ct(context_t, 5, context_row, f_pick("43.1%", "39.6%", "48.8%"), context_table_size)
+            f_ct(context_t, 6, context_row, "GZ:", context_table_size)
+            f_ct(context_t, 7, context_row, f_pick("35.4%", "34.8%", "20.9%"), context_table_size)
             context_row += 1
-            
-            table.cell(context_t, 0, context_row, "Levels Hit", bgcolor = t_bg_cell, text_color = t_text_cell, text_halign = text.align_left, text_size = context_table_size)
-            table.cell(context_t, 1, context_row, "R1: 76.1%", bgcolor = t_bg_cell, text_color = t_text_cell, text_halign = text.align_center, text_size = context_table_size)
-            table.cell(context_t, 2, context_row, "R2: 58.1%", bgcolor = t_bg_cell, text_color = t_text_cell, text_halign = text.align_center, text_size = context_table_size)
-            table.cell(context_t, 3, context_row, "GZ: 35.5%", bgcolor = t_bg_cell, text_color = t_text_cell, text_halign = text.align_center, text_size = context_table_size)
-            table.cell(context_t, 4, context_row, "PP: 30.3%", bgcolor = t_bg_cell, text_color = t_text_cell, text_halign = text.align_center, text_size = context_table_size)
-            table.cell(context_t, 5, context_row, "R3: 20.1%", bgcolor = t_bg_cell, text_color = t_text_cell, text_halign = text.align_center, text_size = context_table_size)
-            table.cell(context_t, 6, context_row, "S1: 13.3%", bgcolor = t_bg_cell, text_color = t_text_cell, text_halign = text.align_center, text_size = context_table_size)
-            table.cell(context_t, 7, context_row, "S2: 5.1%", bgcolor = t_bg_cell, text_color = t_text_cell, text_halign = text.align_center, text_size = context_table_size)
+            f_hd(context_t, 0, context_row, "", context_table_size)
+            f_hd(context_t, 1, context_row, "R3", context_table_size)
+            f_hd(context_t, 2, context_row, "R2", context_table_size)
+            f_hd(context_t, 3, context_row, "R1", context_table_size)
+            f_hd(context_t, 4, context_row, "PP", context_table_size)
+            f_hd(context_t, 5, context_row, "S1", context_table_size)
+            f_hd(context_t, 6, context_row, "S2", context_table_size)
+            f_hd(context_t, 7, context_row, "S3", context_table_size)
             context_row += 1
-        else if opening_zone == "S2_TO_S1"
-            table.cell(context_t, 0, context_row, "Occurs:", bgcolor = t_bg_cell, text_color = t_text_cell, text_halign = text.align_left, text_size = context_table_size)
-            table.cell(context_t, 1, context_row, "6.3%", bgcolor = t_bg_cell, text_color = t_text_cell, text_halign = text.align_center, text_size = context_table_size)
-            table.cell(context_t, 2, context_row, "Bull:", bgcolor = t_bg_cell, text_color = t_text_cell, text_halign = text.align_center, text_size = context_table_size)
-            table.cell(context_t, 3, context_row, "59.9%", bgcolor = t_bg_cell, text_color = t_text_cell, text_halign = text.align_center, text_size = context_table_size)
-            table.cell(context_t, 4, context_row, "Bear:", bgcolor = t_bg_cell, text_color = t_text_cell, text_halign = text.align_center, text_size = context_table_size)
-            table.cell(context_t, 5, context_row, "40.1%", bgcolor = t_bg_cell, text_color = t_text_cell, text_halign = text.align_center, text_size = context_table_size)
-            table.merge_cells(context_t, 6, context_row, 7, context_row)
-            table.cell(context_t, 6, context_row, "Bullish", bgcolor = color.new(color.green, 80), text_color = t_text_cell, text_halign = text.align_center, text_size = context_table_size)
+            f_lt(context_t, 0, context_row, "Touch %", context_table_size)
+            f_ct(context_t, 1, context_row, f_pick("16.9%", "16.2%", "14.5%"), context_table_size)
+            f_ct(context_t, 2, context_row, f_pick("57.2%", "57.0%", "51.2%"), context_table_size)
+            f_ct(context_t, 3, context_row, f_pick("73.6%", "73.5%", "64.2%"), context_table_size)
+            f_ct(context_t, 4, context_row, f_pick("31.3%", "29.1%", "16.4%"), context_table_size)
+            f_ct(context_t, 5, context_row, f_pick("13.6%", "12.0%", "4.2%"), context_table_size)
+            f_ct(context_t, 6, context_row, f_pick("4.9%", "4.8%", "1.8%"), context_table_size)
+            f_ct(context_t, 7, context_row, f_pick("1.3%", "3.1%", "0.3%"), context_table_size)
             context_row += 1
-            
-            table.cell(context_t, 0, context_row, "Levels Hit", bgcolor = t_bg_cell, text_color = t_text_cell, text_halign = text.align_left, text_size = context_table_size)
-            table.cell(context_t, 1, context_row, "S1: 82.8%", bgcolor = color.new(color.green, 80), text_color = t_text_cell, text_halign = text.align_center, text_size = context_table_size)
-            table.cell(context_t, 2, context_row, "S2: 61.8%", bgcolor = t_bg_cell, text_color = t_text_cell, text_halign = text.align_center, text_size = context_table_size)
-            table.cell(context_t, 3, context_row, "PP: 42.0%", bgcolor = t_bg_cell, text_color = t_text_cell, text_halign = text.align_center, text_size = context_table_size)
-            table.cell(context_t, 4, context_row, "GZ: 42.0%", bgcolor = t_bg_cell, text_color = t_text_cell, text_halign = text.align_center, text_size = context_table_size)
-            table.cell(context_t, 5, context_row, "S3: 24.2%", bgcolor = t_bg_cell, text_color = t_text_cell, text_halign = text.align_center, text_size = context_table_size)
-            table.cell(context_t, 6, context_row, "R1: 11.5%", bgcolor = t_bg_cell, text_color = t_text_cell, text_halign = text.align_center, text_size = context_table_size)
-            table.cell(context_t, 7, context_row, "R2: 3.2%", bgcolor = t_bg_cell, text_color = t_text_cell, text_halign = text.align_center, text_size = context_table_size)
+        else if opening_zone == "GZ_TO_R1"
+            f_lt(context_t, 0, context_row, "Days:", context_table_size)
+            f_ct(context_t, 1, context_row, f_pick("14.1% (566)", "14.0% (519)", "9.5% (292)"), context_table_size)
+            f_ct(context_t, 2, context_row, "Up close:", context_table_size)
+            f_ct(context_t, 3, context_row, f_pick("52.8%", "52.4%", "51.7%"), context_table_size)
+            f_ct(context_t, 4, context_row, "Down:", context_table_size)
+            f_ct(context_t, 5, context_row, f_pick("46.8%", "46.4%", "46.9%"), context_table_size)
+            f_ct(context_t, 6, context_row, "GZ:", context_table_size)
+            f_ct(context_t, 7, context_row, f_pick("43.5%", "43.9%", "34.9%"), context_table_size)
+            context_row += 1
+            f_hd(context_t, 0, context_row, "", context_table_size)
+            f_hd(context_t, 1, context_row, "R3", context_table_size)
+            f_hd(context_t, 2, context_row, "R2", context_table_size)
+            f_hd(context_t, 3, context_row, "R1", context_table_size)
+            f_hd(context_t, 4, context_row, "PP", context_table_size)
+            f_hd(context_t, 5, context_row, "S1", context_table_size)
+            f_hd(context_t, 6, context_row, "S2", context_table_size)
+            f_hd(context_t, 7, context_row, "S3", context_table_size)
+            context_row += 1
+            f_lt(context_t, 0, context_row, "Touch %", context_table_size)
+            f_ct(context_t, 1, context_row, f_pick("5.8%", "3.9%", "5.5%"), context_table_size)
+            f_ct(context_t, 2, context_row, f_pick("27.2%", "19.8%", "15.4%"), context_table_size)
+            f_ct(context_t, 3, context_row, f_pick("74.9%", "75.3%", "75.7%"), context_table_size)
+            f_ct(context_t, 4, context_row, f_pick("36.6%", "37.6%", "27.1%"), context_table_size)
+            f_ct(context_t, 5, context_row, f_pick("14.8%", "14.6%", "7.5%"), context_table_size)
+            f_ct(context_t, 6, context_row, f_pick("5.3%", "5.8%", "1.0%"), context_table_size)
+            f_ct(context_t, 7, context_row, f_pick("1.2%", "1.2%", "0.0%"), context_table_size)
+            context_row += 1
+        else if opening_zone == "GZ_PP_R1"
+            f_lt(context_t, 0, context_row, "Days:", context_table_size)
+            f_ct(context_t, 1, context_row, f_pick("6.5% (261)", "6.8% (250)", "4.4% (136)"), context_table_size)
+            f_ct(context_t, 2, context_row, "Up close:", context_table_size)
+            f_ct(context_t, 3, context_row, f_pick("53.3%", "48.8%", "52.2%"), context_table_size)
+            f_ct(context_t, 4, context_row, "Down:", context_table_size)
+            f_ct(context_t, 5, context_row, f_pick("46.0%", "49.2%", "47.8%"), context_table_size)
+            f_ct(context_t, 6, context_row, "GZ:", context_table_size)
+            f_ct(context_t, 7, context_row, f_pick("51.3%", "48.8%", "44.9%"), context_table_size)
+            context_row += 1
+            f_hd(context_t, 0, context_row, "", context_table_size)
+            f_hd(context_t, 1, context_row, "R3", context_table_size)
+            f_hd(context_t, 2, context_row, "R2", context_table_size)
+            f_hd(context_t, 3, context_row, "R1", context_table_size)
+            f_hd(context_t, 4, context_row, "PP", context_table_size)
+            f_hd(context_t, 5, context_row, "S1", context_table_size)
+            f_hd(context_t, 6, context_row, "S2", context_table_size)
+            f_hd(context_t, 7, context_row, "S3", context_table_size)
+            context_row += 1
+            f_lt(context_t, 0, context_row, "Touch %", context_table_size)
+            f_ct(context_t, 1, context_row, f_pick("1.9%", "0.8%", "2.2%"), context_table_size)
+            f_ct(context_t, 2, context_row, f_pick("12.6%", "10.0%", "8.1%"), context_table_size)
+            f_ct(context_t, 3, context_row, f_pick("47.1%", "51.2%", "41.9%"), context_table_size)
+            f_ct(context_t, 4, context_row, f_pick("47.5%", "44.8%", "35.3%"), context_table_size)
+            f_ct(context_t, 5, context_row, f_pick("15.3%", "18.0%", "6.6%"), context_table_size)
+            f_ct(context_t, 6, context_row, f_pick("3.8%", "6.4%", "2.9%"), context_table_size)
+            f_ct(context_t, 7, context_row, f_pick("0.8%", "3.2%", "1.5%"), context_table_size)
+            context_row += 1
+        else if opening_zone == "PP_TO_R1"
+            f_lt(context_t, 0, context_row, "Days:", context_table_size)
+            f_ct(context_t, 1, context_row, f_pick("18.3% (731)", "15.5% (573)", "11.7% (359)"), context_table_size)
+            f_ct(context_t, 2, context_row, "Up close:", context_table_size)
+            f_ct(context_t, 3, context_row, f_pick("51.4%", "54.5%", "45.1%"), context_table_size)
+            f_ct(context_t, 4, context_row, "Down:", context_table_size)
+            f_ct(context_t, 5, context_row, f_pick("48.4%", "44.9%", "53.8%"), context_table_size)
+            f_ct(context_t, 6, context_row, "GZ:", context_table_size)
+            f_ct(context_t, 7, context_row, f_pick("67.6%", "63.5%", "65.2%"), context_table_size)
+            context_row += 1
+            f_hd(context_t, 0, context_row, "", context_table_size)
+            f_hd(context_t, 1, context_row, "R3", context_table_size)
+            f_hd(context_t, 2, context_row, "R2", context_table_size)
+            f_hd(context_t, 3, context_row, "R1", context_table_size)
+            f_hd(context_t, 4, context_row, "PP", context_table_size)
+            f_hd(context_t, 5, context_row, "S1", context_table_size)
+            f_hd(context_t, 6, context_row, "S2", context_table_size)
+            f_hd(context_t, 7, context_row, "S3", context_table_size)
+            context_row += 1
+            f_lt(context_t, 0, context_row, "Touch %", context_table_size)
+            f_ct(context_t, 1, context_row, f_pick("1.0%", "1.4%", "0.8%"), context_table_size)
+            f_ct(context_t, 2, context_row, f_pick("7.8%", "8.0%", "5.3%"), context_table_size)
+            f_ct(context_t, 3, context_row, f_pick("31.9%", "33.2%", "23.7%"), context_table_size)
+            f_ct(context_t, 4, context_row, f_pick("65.8%", "61.3%", "56.0%"), context_table_size)
+            f_ct(context_t, 5, context_row, f_pick("23.4%", "17.3%", "10.9%"), context_table_size)
+            f_ct(context_t, 6, context_row, f_pick("5.3%", "3.8%", "1.4%"), context_table_size)
+            f_ct(context_t, 7, context_row, f_pick("3.0%", "0.9%", "0.0%"), context_table_size)
+            context_row += 1
+        else if opening_zone == "AT_PP"
+            f_lt(context_t, 0, context_row, "Days:", context_table_size)
+            f_ct(context_t, 1, context_row, f_pick("12.4% (498)", "16.7% (618)", "13.3% (408)"), context_table_size)
+            f_ct(context_t, 2, context_row, "Up close:", context_table_size)
+            f_ct(context_t, 3, context_row, f_pick("57.4%", "51.6%", "50.0%"), context_table_size)
+            f_ct(context_t, 4, context_row, "Down:", context_table_size)
+            f_ct(context_t, 5, context_row, f_pick("42.2%", "46.9%", "49.5%"), context_table_size)
+            f_ct(context_t, 6, context_row, "GZ:", context_table_size)
+            f_ct(context_t, 7, context_row, f_pick("89.8%", "89.3%", "87.5%"), context_table_size)
+            context_row += 1
+            f_hd(context_t, 0, context_row, "", context_table_size)
+            f_hd(context_t, 1, context_row, "R3", context_table_size)
+            f_hd(context_t, 2, context_row, "R2", context_table_size)
+            f_hd(context_t, 3, context_row, "R1", context_table_size)
+            f_hd(context_t, 4, context_row, "PP", context_table_size)
+            f_hd(context_t, 5, context_row, "S1", context_table_size)
+            f_hd(context_t, 6, context_row, "S2", context_table_size)
+            f_hd(context_t, 7, context_row, "S3", context_table_size)
+            context_row += 1
+            f_lt(context_t, 0, context_row, "Touch %", context_table_size)
+            f_ct(context_t, 1, context_row, f_pick("2.2%", "1.9%", "2.9%"), context_table_size)
+            f_ct(context_t, 2, context_row, f_pick("10.6%", "8.7%", "7.6%"), context_table_size)
+            f_ct(context_t, 3, context_row, f_pick("35.3%", "31.7%", "22.1%"), context_table_size)
+            f_ct(context_t, 4, context_row, f_pick("92.6%", "91.9%", "91.4%"), context_table_size)
+            f_ct(context_t, 5, context_row, f_pick("36.9%", "38.3%", "23.0%"), context_table_size)
+            f_ct(context_t, 6, context_row, f_pick("13.7%", "13.4%", "5.4%"), context_table_size)
+            f_ct(context_t, 7, context_row, f_pick("5.4%", "6.6%", "1.2%"), context_table_size)
             context_row += 1
         else if opening_zone == "IN_GZ"
-            table.cell(context_t, 0, context_row, "Occurs:", bgcolor = t_bg_cell, text_color = t_text_cell, text_halign = text.align_left, text_size = context_table_size)
-            table.cell(context_t, 1, context_row, "3.8%", bgcolor = t_bg_cell, text_color = t_text_cell, text_halign = text.align_center, text_size = context_table_size)
-            table.cell(context_t, 2, context_row, "Bull:", bgcolor = t_bg_cell, text_color = t_text_cell, text_halign = text.align_center, text_size = context_table_size)
-            table.cell(context_t, 3, context_row, "58.1%", bgcolor = t_bg_cell, text_color = t_text_cell, text_halign = text.align_center, text_size = context_table_size)
-            table.cell(context_t, 4, context_row, "Bear:", bgcolor = t_bg_cell, text_color = t_text_cell, text_halign = text.align_center, text_size = context_table_size)
-            table.cell(context_t, 5, context_row, "41.9%", bgcolor = t_bg_cell, text_color = t_text_cell, text_halign = text.align_center, text_size = context_table_size)
-            table.merge_cells(context_t, 6, context_row, 7, context_row)
-            table.cell(context_t, 6, context_row, "Bullish", bgcolor = color.new(color.green, 80), text_color = t_text_cell, text_halign = text.align_center, text_size = context_table_size)
+            f_lt(context_t, 0, context_row, "Days:", context_table_size)
+            f_ct(context_t, 1, context_row, f_pick("4.0% (160)", "3.6% (135)", "3.7% (112)"), context_table_size)
+            f_ct(context_t, 2, context_row, "Up close:", context_table_size)
+            f_ct(context_t, 3, context_row, f_pick("55.0%", "61.5%", "48.2%"), context_table_size)
+            f_ct(context_t, 4, context_row, "Down:", context_table_size)
+            f_ct(context_t, 5, context_row, f_pick("45.0%", "38.5%", "51.8%"), context_table_size)
+            f_ct(context_t, 6, context_row, "GZ:", context_table_size)
+            f_ct(context_t, 7, context_row, f_pick("100.0%", "100.0%", "100.0%"), context_table_size)
             context_row += 1
-            
-            table.cell(context_t, 0, context_row, "Levels Hit", bgcolor = t_bg_cell, text_color = t_text_cell, text_halign = text.align_left, text_size = context_table_size)
-            table.cell(context_t, 1, context_row, "GZ: 100%", bgcolor = color.new(color.green, 80), text_color = t_text_cell, text_halign = text.align_center, text_size = context_table_size)
-            table.cell(context_t, 2, context_row, "PP: 75.3%", bgcolor = t_bg_cell, text_color = t_text_cell, text_halign = text.align_center, text_size = context_table_size)
-            table.cell(context_t, 3, context_row, "R1: 41.9%", bgcolor = t_bg_cell, text_color = t_text_cell, text_halign = text.align_center, text_size = context_table_size)
-            table.cell(context_t, 4, context_row, "S1: 16.1%", bgcolor = t_bg_cell, text_color = t_text_cell, text_halign = text.align_center, text_size = context_table_size)
-            table.cell(context_t, 5, context_row, "R2: 6.5%", bgcolor = t_bg_cell, text_color = t_text_cell, text_halign = text.align_center, text_size = context_table_size)
-            table.cell(context_t, 6, context_row, "S2: 2.2%", bgcolor = t_bg_cell, text_color = t_text_cell, text_halign = text.align_center, text_size = context_table_size)
-            table.cell(context_t, 7, context_row, "S3: 1.1%", bgcolor = t_bg_cell, text_color = t_text_cell, text_halign = text.align_center, text_size = context_table_size)
+            f_hd(context_t, 0, context_row, "", context_table_size)
+            f_hd(context_t, 1, context_row, "R3", context_table_size)
+            f_hd(context_t, 2, context_row, "R2", context_table_size)
+            f_hd(context_t, 3, context_row, "R1", context_table_size)
+            f_hd(context_t, 4, context_row, "PP", context_table_size)
+            f_hd(context_t, 5, context_row, "S1", context_table_size)
+            f_hd(context_t, 6, context_row, "S2", context_table_size)
+            f_hd(context_t, 7, context_row, "S3", context_table_size)
             context_row += 1
-        else
-            // Generic for other zones
-            table.merge_cells(context_t, 0, context_row, 7, context_row)
-            table.cell(context_t, 0, context_row, "Detailed stats available for major zones", bgcolor = t_bg_cell, text_color = t_text_cell, text_halign = text.align_center, text_size = context_table_size)
+            f_lt(context_t, 0, context_row, "Touch %", context_table_size)
+            f_ct(context_t, 1, context_row, f_pick("0.6%", "1.5%", "0.9%"), context_table_size)
+            f_ct(context_t, 2, context_row, f_pick("4.4%", "8.1%", "3.6%"), context_table_size)
+            f_ct(context_t, 3, context_row, f_pick("44.4%", "48.1%", "28.6%"), context_table_size)
+            f_ct(context_t, 4, context_row, f_pick("74.4%", "68.1%", "67.0%"), context_table_size)
+            f_ct(context_t, 5, context_row, f_pick("21.9%", "18.5%", "12.5%"), context_table_size)
+            f_ct(context_t, 6, context_row, f_pick("6.9%", "4.4%", "1.8%"), context_table_size)
+            f_ct(context_t, 7, context_row, f_pick("1.2%", "0.7%", "0.0%"), context_table_size)
             context_row += 1
-            
-            table.merge_cells(context_t, 0, context_row, 7, context_row)
-            table.cell(context_t, 0, context_row, "(GZ_TO_R1, AT_PP, S1_TO_GZ, R1_TO_R2, S2_TO_S1, IN_GZ)", bgcolor = t_bg_cell, text_color = t_text_cell, text_halign = text.align_center, text_size = context_table_size)
+        else if opening_zone == "PP_TO_S1"
+            f_lt(context_t, 0, context_row, "Days:", context_table_size)
+            f_ct(context_t, 1, context_row, f_pick("12.4% (497)", "10.9% (405)", "14.8% (454)"), context_table_size)
+            f_ct(context_t, 2, context_row, "Up close:", context_table_size)
+            f_ct(context_t, 3, context_row, f_pick("55.1%", "52.3%", "48.9%"), context_table_size)
+            f_ct(context_t, 4, context_row, "Down:", context_table_size)
+            f_ct(context_t, 5, context_row, f_pick("44.9%", "47.4%", "50.7%"), context_table_size)
+            f_ct(context_t, 6, context_row, "GZ:", context_table_size)
+            f_ct(context_t, 7, context_row, f_pick("61.2%", "61.2%", "48.9%"), context_table_size)
             context_row += 1
-    
-    // Previous Day Gap Context
-    if context_show_gap_context and not na(gap_context)
+            f_hd(context_t, 0, context_row, "", context_table_size)
+            f_hd(context_t, 1, context_row, "R3", context_table_size)
+            f_hd(context_t, 2, context_row, "R2", context_table_size)
+            f_hd(context_t, 3, context_row, "R1", context_table_size)
+            f_hd(context_t, 4, context_row, "PP", context_table_size)
+            f_hd(context_t, 5, context_row, "S1", context_table_size)
+            f_hd(context_t, 6, context_row, "S2", context_table_size)
+            f_hd(context_t, 7, context_row, "S3", context_table_size)
+            context_row += 1
+            f_lt(context_t, 0, context_row, "Touch %", context_table_size)
+            f_ct(context_t, 1, context_row, f_pick("0.8%", "0.0%", "0.2%"), context_table_size)
+            f_ct(context_t, 2, context_row, f_pick("3.2%", "2.0%", "1.3%"), context_table_size)
+            f_ct(context_t, 3, context_row, f_pick("21.9%", "20.0%", "8.6%"), context_table_size)
+            f_ct(context_t, 4, context_row, f_pick("71.2%", "71.4%", "57.9%"), context_table_size)
+            f_ct(context_t, 5, context_row, f_pick("41.0%", "40.5%", "29.1%"), context_table_size)
+            f_ct(context_t, 6, context_row, f_pick("13.9%", "14.1%", "4.8%"), context_table_size)
+            f_ct(context_t, 7, context_row, f_pick("4.6%", "4.0%", "1.3%"), context_table_size)
+            context_row += 1
+        else if opening_zone == "GZ_PP_S1"
+            f_lt(context_t, 0, context_row, "Days:", context_table_size)
+            f_ct(context_t, 1, context_row, f_pick("3.6% (145)", "3.2% (117)", "3.6% (111)"), context_table_size)
+            f_ct(context_t, 2, context_row, "Up close:", context_table_size)
+            f_ct(context_t, 3, context_row, f_pick("51.0%", "54.7%", "50.5%"), context_table_size)
+            f_ct(context_t, 4, context_row, "Down:", context_table_size)
+            f_ct(context_t, 5, context_row, f_pick("48.3%", "45.3%", "49.5%"), context_table_size)
+            f_ct(context_t, 6, context_row, "GZ:", context_table_size)
+            f_ct(context_t, 7, context_row, f_pick("49.7%", "47.9%", "41.4%"), context_table_size)
+            context_row += 1
+            f_hd(context_t, 0, context_row, "", context_table_size)
+            f_hd(context_t, 1, context_row, "R3", context_table_size)
+            f_hd(context_t, 2, context_row, "R2", context_table_size)
+            f_hd(context_t, 3, context_row, "R1", context_table_size)
+            f_hd(context_t, 4, context_row, "PP", context_table_size)
+            f_hd(context_t, 5, context_row, "S1", context_table_size)
+            f_hd(context_t, 6, context_row, "S2", context_table_size)
+            f_hd(context_t, 7, context_row, "S3", context_table_size)
+            context_row += 1
+            f_lt(context_t, 0, context_row, "Touch %", context_table_size)
+            f_ct(context_t, 1, context_row, f_pick("0.7%", "0.9%", "0.0%"), context_table_size)
+            f_ct(context_t, 2, context_row, f_pick("4.1%", "3.4%", "0.9%"), context_table_size)
+            f_ct(context_t, 3, context_row, f_pick("12.4%", "12.8%", "6.3%"), context_table_size)
+            f_ct(context_t, 4, context_row, f_pick("55.9%", "51.3%", "47.7%"), context_table_size)
+            f_ct(context_t, 5, context_row, f_pick("60.0%", "63.2%", "49.5%"), context_table_size)
+            f_ct(context_t, 6, context_row, f_pick("24.1%", "18.8%", "15.3%"), context_table_size)
+            f_ct(context_t, 7, context_row, f_pick("7.6%", "1.7%", "3.6%"), context_table_size)
+            context_row += 1
+        else if opening_zone == "S1_TO_GZ"
+            f_lt(context_t, 0, context_row, "Days:", context_table_size)
+            f_ct(context_t, 1, context_row, f_pick("7.8% (312)", "6.8% (252)", "7.2% (220)"), context_table_size)
+            f_ct(context_t, 2, context_row, "Up close:", context_table_size)
+            f_ct(context_t, 3, context_row, f_pick("54.8%", "55.6%", "50.0%"), context_table_size)
+            f_ct(context_t, 4, context_row, "Down:", context_table_size)
+            f_ct(context_t, 5, context_row, f_pick("45.2%", "42.9%", "49.5%"), context_table_size)
+            f_ct(context_t, 6, context_row, "GZ:", context_table_size)
+            f_ct(context_t, 7, context_row, f_pick("47.8%", "46.8%", "26.8%"), context_table_size)
+            context_row += 1
+            f_hd(context_t, 0, context_row, "", context_table_size)
+            f_hd(context_t, 1, context_row, "R3", context_table_size)
+            f_hd(context_t, 2, context_row, "R2", context_table_size)
+            f_hd(context_t, 3, context_row, "R1", context_table_size)
+            f_hd(context_t, 4, context_row, "PP", context_table_size)
+            f_hd(context_t, 5, context_row, "S1", context_table_size)
+            f_hd(context_t, 6, context_row, "S2", context_table_size)
+            f_hd(context_t, 7, context_row, "S3", context_table_size)
+            context_row += 1
+            f_lt(context_t, 0, context_row, "Touch %", context_table_size)
+            f_ct(context_t, 1, context_row, f_pick("0.3%", "1.2%", "1.4%"), context_table_size)
+            f_ct(context_t, 2, context_row, f_pick("2.9%", "3.2%", "2.7%"), context_table_size)
+            f_ct(context_t, 3, context_row, f_pick("13.8%", "8.3%", "5.5%"), context_table_size)
+            f_ct(context_t, 4, context_row, f_pick("48.7%", "47.6%", "24.5%"), context_table_size)
+            f_ct(context_t, 5, context_row, f_pick("80.8%", "84.1%", "71.8%"), context_table_size)
+            f_ct(context_t, 6, context_row, f_pick("29.8%", "32.1%", "18.6%"), context_table_size)
+            f_ct(context_t, 7, context_row, f_pick("12.2%", "8.7%", "2.7%"), context_table_size)
+            context_row += 1
+        else if opening_zone == "S2_TO_S1"
+            f_lt(context_t, 0, context_row, "Days:", context_table_size)
+            f_ct(context_t, 1, context_row, f_pick("6.7% (270)", "8.0% (297)", "9.3% (286)"), context_table_size)
+            f_ct(context_t, 2, context_row, "Up close:", context_table_size)
+            f_ct(context_t, 3, context_row, f_pick("55.9%", "55.6%", "47.9%"), context_table_size)
+            f_ct(context_t, 4, context_row, "Down:", context_table_size)
+            f_ct(context_t, 5, context_row, f_pick("44.1%", "44.1%", "51.7%"), context_table_size)
+            f_ct(context_t, 6, context_row, "GZ:", context_table_size)
+            f_ct(context_t, 7, context_row, f_pick("38.5%", "34.7%", "19.9%"), context_table_size)
+            context_row += 1
+            f_hd(context_t, 0, context_row, "", context_table_size)
+            f_hd(context_t, 1, context_row, "R3", context_table_size)
+            f_hd(context_t, 2, context_row, "R2", context_table_size)
+            f_hd(context_t, 3, context_row, "R1", context_table_size)
+            f_hd(context_t, 4, context_row, "PP", context_table_size)
+            f_hd(context_t, 5, context_row, "S1", context_table_size)
+            f_hd(context_t, 6, context_row, "S2", context_table_size)
+            f_hd(context_t, 7, context_row, "S3", context_table_size)
+            context_row += 1
+            f_lt(context_t, 0, context_row, "Touch %", context_table_size)
+            f_ct(context_t, 1, context_row, f_pick("1.1%", "0.0%", "1.4%"), context_table_size)
+            f_ct(context_t, 2, context_row, f_pick("3.0%", "3.4%", "2.1%"), context_table_size)
+            f_ct(context_t, 3, context_row, f_pick("11.9%", "9.4%", "5.2%"), context_table_size)
+            f_ct(context_t, 4, context_row, f_pick("37.4%", "32.7%", "16.1%"), context_table_size)
+            f_ct(context_t, 5, context_row, f_pick("78.5%", "78.5%", "67.8%"), context_table_size)
+            f_ct(context_t, 6, context_row, f_pick("65.6%", "62.3%", "51.7%"), context_table_size)
+            f_ct(context_t, 7, context_row, f_pick("28.5%", "27.3%", "18.5%"), context_table_size)
+            context_row += 1
+        else if opening_zone == "S3_TO_S2"
+            f_lt(context_t, 0, context_row, "Days:", context_table_size)
+            f_ct(context_t, 1, context_row, f_pick("2.1% (86)", "2.2% (80)", "4.0% (124)"), context_table_size)
+            f_ct(context_t, 2, context_row, "Up close:", context_table_size)
+            f_ct(context_t, 3, context_row, f_pick("43.0%", "57.5%", "47.6%"), context_table_size)
+            f_ct(context_t, 4, context_row, "Down:", context_table_size)
+            f_ct(context_t, 5, context_row, f_pick("57.0%", "42.5%", "51.6%"), context_table_size)
+            f_ct(context_t, 6, context_row, "GZ:", context_table_size)
+            f_ct(context_t, 7, context_row, f_pick("17.4%", "16.2%", "8.9%"), context_table_size)
+            context_row += 1
+            f_hd(context_t, 0, context_row, "", context_table_size)
+            f_hd(context_t, 1, context_row, "R3", context_table_size)
+            f_hd(context_t, 2, context_row, "R2", context_table_size)
+            f_hd(context_t, 3, context_row, "R1", context_table_size)
+            f_hd(context_t, 4, context_row, "PP", context_table_size)
+            f_hd(context_t, 5, context_row, "S1", context_table_size)
+            f_hd(context_t, 6, context_row, "S2", context_table_size)
+            f_hd(context_t, 7, context_row, "S3", context_table_size)
+            context_row += 1
+            f_lt(context_t, 0, context_row, "Touch %", context_table_size)
+            f_ct(context_t, 1, context_row, f_pick("0.0%", "0.0%", "0.8%"), context_table_size)
+            f_ct(context_t, 2, context_row, f_pick("2.3%", "2.5%", "1.6%"), context_table_size)
+            f_ct(context_t, 3, context_row, f_pick("9.3%", "7.5%", "3.2%"), context_table_size)
+            f_ct(context_t, 4, context_row, f_pick("17.4%", "16.2%", "8.9%"), context_table_size)
+            f_ct(context_t, 5, context_row, f_pick("37.2%", "46.2%", "24.2%"), context_table_size)
+            f_ct(context_t, 6, context_row, f_pick("81.4%", "81.2%", "66.1%"), context_table_size)
+            f_ct(context_t, 7, context_row, f_pick("64.0%", "63.7%", "56.5%"), context_table_size)
+            context_row += 1
+        else if opening_zone == "BELOW_S3"
+            f_lt(context_t, 0, context_row, "Days:", context_table_size)
+            f_ct(context_t, 1, context_row, f_pick("0.6% (23)", "0.7% (27)", "1.8% (55)"), context_table_size)
+            f_ct(context_t, 2, context_row, "Up close:", context_table_size)
+            f_ct(context_t, 3, context_row, f_pick("65.2%", "55.6%", "36.4%"), context_table_size)
+            f_ct(context_t, 4, context_row, "Down:", context_table_size)
+            f_ct(context_t, 5, context_row, f_pick("34.8%", "44.4%", "63.6%"), context_table_size)
+            f_ct(context_t, 6, context_row, "GZ:", context_table_size)
+            f_ct(context_t, 7, context_row, f_pick("13.0%", "18.5%", "1.8%"), context_table_size)
+            context_row += 1
+            f_hd(context_t, 0, context_row, "", context_table_size)
+            f_hd(context_t, 1, context_row, "R3", context_table_size)
+            f_hd(context_t, 2, context_row, "R2", context_table_size)
+            f_hd(context_t, 3, context_row, "R1", context_table_size)
+            f_hd(context_t, 4, context_row, "PP", context_table_size)
+            f_hd(context_t, 5, context_row, "S1", context_table_size)
+            f_hd(context_t, 6, context_row, "S2", context_table_size)
+            f_hd(context_t, 7, context_row, "S3", context_table_size)
+            context_row += 1
+            f_lt(context_t, 0, context_row, "Touch %", context_table_size)
+            f_ct(context_t, 1, context_row, f_pick("8.7%", "3.7%", "0.0%"), context_table_size)
+            f_ct(context_t, 2, context_row, f_pick("8.7%", "3.7%", "0.0%"), context_table_size)
+            f_ct(context_t, 3, context_row, f_pick("13.0%", "3.7%", "0.0%"), context_table_size)
+            f_ct(context_t, 4, context_row, f_pick("13.0%", "14.8%", "1.8%"), context_table_size)
+            f_ct(context_t, 5, context_row, f_pick("30.4%", "29.6%", "3.6%"), context_table_size)
+            f_ct(context_t, 6, context_row, f_pick("52.2%", "44.4%", "9.1%"), context_table_size)
+            f_ct(context_t, 7, context_row, f_pick("91.3%", "81.5%", "45.5%"), context_table_size)
+            context_row += 1
+
+    if context_show_gap_context and not na(gap_context) and stat_set >= 0
+        gap_label = gap_context == "ABOVE_PREV_HIGH" ? "GAP UP: opened above the prior day's high" : gap_context == "BELOW_PREV_LOW" ? "GAP DOWN: opened below the prior day's low" : "NO GAP: opened inside the prior day's range"
         table.merge_cells(context_t, 0, context_row, 7, context_row)
-        gap_label = gap_context == "ABOVE_PREV_HIGH" ? "GAP UP: Opened Above Yesterday's High" : gap_context == "BELOW_PREV_LOW" ? "GAP DOWN: Opened Below Yesterday's Low" : "NO GAP: Opened Within Yesterday's Range"
-        table.cell(context_t, 0, context_row, gap_label, bgcolor = color.new(color.orange, 90), text_color = t_text_cell, text_halign = text.align_center, text_size = context_table_size)
+        f_bg(context_t, 0, context_row, gap_label, context_table_size, color.new(color.orange, 90))
         context_row += 1
-        
         if gap_context == "ABOVE_PREV_HIGH"
-            table.cell(context_t, 0, context_row, "Occurs:", bgcolor = t_bg_cell, text_color = t_text_cell, text_halign = text.align_left, text_size = context_table_size)
-            table.cell(context_t, 1, context_row, "20.5%", bgcolor = t_bg_cell, text_color = t_text_cell, text_halign = text.align_center, text_size = context_table_size)
-            table.cell(context_t, 2, context_row, "R1 Touch", bgcolor = t_bg_cell, text_color = t_text_cell, text_halign = text.align_center, text_size = context_table_size)
-            table.cell(context_t, 3, context_row, "65.9%", bgcolor = color.new(color.green, 80), text_color = t_text_cell, text_halign = text.align_center, text_size = context_table_size)
-            table.cell(context_t, 4, context_row, "R2 Touch", bgcolor = t_bg_cell, text_color = t_text_cell, text_halign = text.align_center, text_size = context_table_size)
-            table.cell(context_t, 5, context_row, "42.1%", bgcolor = t_bg_cell, text_color = t_text_cell, text_halign = text.align_center, text_size = context_table_size)
-            table.cell(context_t, 6, context_row, "S1 Touch", bgcolor = t_bg_cell, text_color = t_text_cell, text_halign = text.align_center, text_size = context_table_size)
-            table.cell(context_t, 7, context_row, "15.0%", bgcolor = color.new(color.red, 80), text_color = t_text_cell, text_halign = text.align_center, text_size = context_table_size)
+            f_lt(context_t, 0, context_row, "Days:", context_table_size)
+            f_ct(context_t, 1, context_row, f_pick("20.2% (807)", "20.4% (754)", "21.4% (656)"), context_table_size)
+            f_ct(context_t, 2, context_row, "Up close:", context_table_size)
+            f_ct(context_t, 3, context_row, f_pick("54.4%", "55.2%", "52.0%"), context_table_size)
+            f_ct(context_t, 4, context_row, "GZ:", context_table_size)
+            f_ct(context_t, 5, context_row, f_pick("30.0%", "28.6%", "15.9%"), context_table_size)
+            f_ct(context_t, 6, context_row, "", context_table_size)
+            f_ct(context_t, 7, context_row, "", context_table_size)
             context_row += 1
-            
-            table.merge_cells(context_t, 0, context_row, 7, context_row)
-            table.cell(context_t, 0, context_row, "Bias: Bullish continuation (avoid shorting)", bgcolor = t_bg_cell, text_color = t_text_cell, text_halign = text.align_center, text_size = context_table_size)
+            f_hd(context_t, 0, context_row, "", context_table_size)
+            f_hd(context_t, 1, context_row, "R3", context_table_size)
+            f_hd(context_t, 2, context_row, "R2", context_table_size)
+            f_hd(context_t, 3, context_row, "R1", context_table_size)
+            f_hd(context_t, 4, context_row, "PP", context_table_size)
+            f_hd(context_t, 5, context_row, "S1", context_table_size)
+            f_hd(context_t, 6, context_row, "S2", context_table_size)
+            f_hd(context_t, 7, context_row, "S3", context_table_size)
             context_row += 1
-        else if gap_context == "BELOW_PREV_LOW"
-            table.cell(context_t, 0, context_row, "Occurs:", bgcolor = t_bg_cell, text_color = t_text_cell, text_halign = text.align_left, text_size = context_table_size)
-            table.cell(context_t, 1, context_row, "11.3%", bgcolor = t_bg_cell, text_color = t_text_cell, text_halign = text.align_center, text_size = context_table_size)
-            table.cell(context_t, 2, context_row, "S1 Touch", bgcolor = t_bg_cell, text_color = t_text_cell, text_halign = text.align_center, text_size = context_table_size)
-            table.cell(context_t, 3, context_row, "71.5%", bgcolor = color.new(color.green, 80), text_color = t_text_cell, text_halign = text.align_center, text_size = context_table_size)
-            table.cell(context_t, 4, context_row, "S2 Touch", bgcolor = t_bg_cell, text_color = t_text_cell, text_halign = text.align_center, text_size = context_table_size)
-            table.cell(context_t, 5, context_row, "55.2%", bgcolor = t_bg_cell, text_color = t_text_cell, text_halign = text.align_center, text_size = context_table_size)
-            table.cell(context_t, 6, context_row, "R1 Touch", bgcolor = t_bg_cell, text_color = t_text_cell, text_halign = text.align_center, text_size = context_table_size)
-            table.cell(context_t, 7, context_row, "12.1%", bgcolor = color.new(color.red, 80), text_color = t_text_cell, text_halign = text.align_center, text_size = context_table_size)
-            context_row += 1
-            
-            table.merge_cells(context_t, 0, context_row, 7, context_row)
-            table.cell(context_t, 0, context_row, "Bias: Bearish continuation (avoid longing)", bgcolor = t_bg_cell, text_color = t_text_cell, text_halign = text.align_center, text_size = context_table_size)
+            f_lt(context_t, 0, context_row, "Touch %", context_table_size)
+            f_ct(context_t, 1, context_row, f_pick("14.1%", "13.4%", "22.7%"), context_table_size)
+            f_ct(context_t, 2, context_row, f_pick("43.1%", "40.2%", "43.1%"), context_table_size)
+            f_ct(context_t, 3, context_row, f_pick("66.3%", "65.0%", "53.2%"), context_table_size)
+            f_ct(context_t, 4, context_row, f_pick("30.1%", "27.6%", "14.8%"), context_table_size)
+            f_ct(context_t, 5, context_row, f_pick("13.6%", "11.4%", "4.1%"), context_table_size)
+            f_ct(context_t, 6, context_row, f_pick("4.7%", "4.2%", "1.2%"), context_table_size)
+            f_ct(context_t, 7, context_row, f_pick("1.7%", "2.3%", "0.3%"), context_table_size)
             context_row += 1
         else if gap_context == "WITHIN_PREV_RANGE"
-            table.cell(context_t, 0, context_row, "Occurs:", bgcolor = t_bg_cell, text_color = t_text_cell, text_halign = text.align_left, text_size = context_table_size)
-            table.cell(context_t, 1, context_row, "68.2%", bgcolor = t_bg_cell, text_color = t_text_cell, text_halign = text.align_center, text_size = context_table_size)
-            table.cell(context_t, 2, context_row, "PP Touch", bgcolor = t_bg_cell, text_color = t_text_cell, text_halign = text.align_center, text_size = context_table_size)
-            table.cell(context_t, 3, context_row, "69.5%", bgcolor = t_bg_cell, text_color = t_text_cell, text_halign = text.align_center, text_size = context_table_size)
-            table.cell(context_t, 4, context_row, "GZ Touch", bgcolor = t_bg_cell, text_color = t_text_cell, text_halign = text.align_center, text_size = context_table_size)
-            table.cell(context_t, 5, context_row, "71.7%", bgcolor = t_bg_cell, text_color = t_text_cell, text_halign = text.align_center, text_size = context_table_size)
-            table.cell(context_t, 6, context_row, "R1 Touch", bgcolor = t_bg_cell, text_color = t_text_cell, text_halign = text.align_center, text_size = context_table_size)
-            table.cell(context_t, 7, context_row, "35.2%", bgcolor = t_bg_cell, text_color = t_text_cell, text_halign = text.align_center, text_size = context_table_size)
+            f_lt(context_t, 0, context_row, "Days:", context_table_size)
+            f_ct(context_t, 1, context_row, f_pick("67.8% (2713)", "67.3% (2492)", "61.3% (1877)"), context_table_size)
+            f_ct(context_t, 2, context_row, "Up close:", context_table_size)
+            f_ct(context_t, 3, context_row, f_pick("54.2%", "53.5%", "48.7%"), context_table_size)
+            f_ct(context_t, 4, context_row, "GZ:", context_table_size)
+            f_ct(context_t, 5, context_row, f_pick("70.2%", "70.4%", "63.0%"), context_table_size)
+            f_ct(context_t, 6, context_row, "", context_table_size)
+            f_ct(context_t, 7, context_row, "", context_table_size)
             context_row += 1
-            
-            table.merge_cells(context_t, 0, context_row, 7, context_row)
-            table.cell(context_t, 0, context_row, "Bias: Balanced (watch for direction at PP/GZ)", bgcolor = t_bg_cell, text_color = t_text_cell, text_halign = text.align_center, text_size = context_table_size)
+            f_hd(context_t, 0, context_row, "", context_table_size)
+            f_hd(context_t, 1, context_row, "R3", context_table_size)
+            f_hd(context_t, 2, context_row, "R2", context_table_size)
+            f_hd(context_t, 3, context_row, "R1", context_table_size)
+            f_hd(context_t, 4, context_row, "PP", context_table_size)
+            f_hd(context_t, 5, context_row, "S1", context_table_size)
+            f_hd(context_t, 6, context_row, "S2", context_table_size)
+            f_hd(context_t, 7, context_row, "S3", context_table_size)
+            context_row += 1
+            f_lt(context_t, 0, context_row, "Touch %", context_table_size)
+            f_ct(context_t, 1, context_row, f_pick("2.0%", "2.0%", "1.8%"), context_table_size)
+            f_ct(context_t, 2, context_row, f_pick("9.3%", "8.3%", "5.5%"), context_table_size)
+            f_ct(context_t, 3, context_row, f_pick("35.3%", "35.3%", "23.9%"), context_table_size)
+            f_ct(context_t, 4, context_row, f_pick("67.9%", "67.6%", "59.2%"), context_table_size)
+            f_ct(context_t, 5, context_row, f_pick("34.5%", "34.5%", "25.9%"), context_table_size)
+            f_ct(context_t, 6, context_row, f_pick("12.1%", "11.9%", "6.0%"), context_table_size)
+            f_ct(context_t, 7, context_row, f_pick("4.7%", "4.1%", "1.7%"), context_table_size)
+            context_row += 1
+        else if gap_context == "BELOW_PREV_LOW"
+            f_lt(context_t, 0, context_row, "Days:", context_table_size)
+            f_ct(context_t, 1, context_row, f_pick("12.0% (482)", "12.3% (457)", "17.3% (530)"), context_table_size)
+            f_ct(context_t, 2, context_row, "Up close:", context_table_size)
+            f_ct(context_t, 3, context_row, f_pick("53.1%", "55.8%", "47.7%"), context_table_size)
+            f_ct(context_t, 4, context_row, "GZ:", context_table_size)
+            f_ct(context_t, 5, context_row, f_pick("27.0%", "23.6%", "11.7%"), context_table_size)
+            f_ct(context_t, 6, context_row, "", context_table_size)
+            f_ct(context_t, 7, context_row, "", context_table_size)
+            context_row += 1
+            f_hd(context_t, 0, context_row, "", context_table_size)
+            f_hd(context_t, 1, context_row, "R3", context_table_size)
+            f_hd(context_t, 2, context_row, "R2", context_table_size)
+            f_hd(context_t, 3, context_row, "R1", context_table_size)
+            f_hd(context_t, 4, context_row, "PP", context_table_size)
+            f_hd(context_t, 5, context_row, "S1", context_table_size)
+            f_hd(context_t, 6, context_row, "S2", context_table_size)
+            f_hd(context_t, 7, context_row, "S3", context_table_size)
+            context_row += 1
+            f_lt(context_t, 0, context_row, "Touch %", context_table_size)
+            f_ct(context_t, 1, context_row, f_pick("1.0%", "0.4%", "0.8%"), context_table_size)
+            f_ct(context_t, 2, context_row, f_pick("2.5%", "2.8%", "1.3%"), context_table_size)
+            f_ct(context_t, 3, context_row, f_pick("12.0%", "7.4%", "3.6%"), context_table_size)
+            f_ct(context_t, 4, context_row, f_pick("30.3%", "26.5%", "12.6%"), context_table_size)
+            f_ct(context_t, 5, context_row, f_pick("66.8%", "68.3%", "48.3%"), context_table_size)
+            f_ct(context_t, 6, context_row, f_pick("56.4%", "59.5%", "45.5%"), context_table_size)
+            f_ct(context_t, 7, context_row, f_pick("31.5%", "33.0%", "26.4%"), context_table_size)
             context_row += 1

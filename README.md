@@ -143,3 +143,16 @@ For where each one's numbers come from, and which have since been corrected by t
 
 `Sessions/Session Odds - NQ Stats.txt` is written by `research/scripts/build_pine_session_odds.py` in the research repo.
 Edit the generator, not the file, and re-run it after the session research changes.
+
+The statistics tables in `Levels, pivots and VWAP/Daily Floor Pivots.txt` are written by
+`research/pivots/indicator_tables.py` in the research repo (`python3 research/pivots/indicator_tables.py "<path to
+Daily Floor Pivots.txt>"`). It replaces everything from the `TABLE 1` banner to the end of the file.
+
+## Corrections from the research (16 Dec 2026)
+
+| Indicator | Change |
+|---|---|
+| Daily Floor Pivots | Tables recomputed for NQ, ES and GC (chosen from the chart symbol; others show no numbers), with Mondays included and roll days out, 2010-2026. "Continue / Reject", "1st → Continue" and "Multi-touch" removed: they measure the rest of the day's range, not a reaction at the level. Opening-zone stats now cover every zone the indicator shows, and the "avoid shorting / longing" bias lines are gone. |
+| Expected Volatility (original) | New "Volatility Index" setting, default Auto: CBOE:VXN on NQ / MNQ, NASDAQ:VOLI elsewhere, so NQ zones have the same odds as ES zones. "Custom" keeps any symbol you choose. |
+| NQ Stats Initial Balance, Initial Balance Statistical Mapping | Note under the table: the break side mostly follows where the IB closed, and a random path gives nearly the same odds. |
+| NQ Stats Noon Curve | Note under the table: the 82% / 72% figures are conditioned on the day's outcome; the known-at-noon figures are shown. |
