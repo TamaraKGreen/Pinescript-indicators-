@@ -22,14 +22,17 @@ indicator("Key Levels: Daily Profile + Options", shorttitle = "Key Levels", over
 // Inputs
 // ===================================================================================================================
 var g_P = "========= Daily volume profile =========="
-bin_in    = input.float(0, "Bin size in points (0 = auto: NQ 5, ES 1.25, GC 1)", minval = 0, step = 0.25, group = g_P)
+bin_in    = input.float(0, "Bin size in points (0 = auto: NQ 2.5, ES 0.5, GC 0.5)", minval = 0, step = 0.25, group = g_P,
+     tooltip = "Price resolution of the profile and its POC / value area. Smaller bins draw a finer profile.")
 va_pct    = input.int(70, "Value area %", minval = 50, maxval = 95, group = g_P)
-n_prof    = input.int(2, "Draw the last N days' profiles on their own bars (0 = none)", minval = 0, maxval = 5, group = g_P)
-prof_rows = input.int(60, "Rows per drawn profile", minval = 10, maxval = 100, group = g_P)
-prof_wid  = input.int(40, "Profile width (% of the day's bars)", minval = 5, maxval = 100, group = g_P)
-c_vol     = input.color(color.new(#5b9cf6, 70), "Profile", group = g_P)
-c_va      = input.color(color.new(#5b9cf6, 45), "Profile inside the value area", group = g_P)
-c_pocbin  = input.color(color.new(#ffb300, 20), "POC row", group = g_P)
+sh_today  = input.bool(true, "Draw today's profile (builds live)", group = g_P)
+n_prof    = input.int(2, "Draw the last N completed days' profiles (0 = none)", minval = 0, maxval = 5, group = g_P)
+prof_rows = input.int(0, "Max rows per drawn profile (0 = one row per bin)", minval = 0, maxval = 400, group = g_P)
+prof_wid  = input.int(60, "Profile width (% of a day's bars)", minval = 5, maxval = 100, group = g_P)
+c_vol     = input.color(color.new(#9598a1, 78), "Profile outside the value area", group = g_P)
+c_va      = input.color(color.new(#9598a1, 58), "Profile inside the value area", group = g_P)
+c_pocln   = input.color(#f5a623, "Profile POC line", group = g_P)
+sh_valn   = input.bool(false, "Dotted VAH / VAL lines on drawn profiles", group = g_P)
 
 var g_L = "========= Profile levels =========="
 sh_pd     = input.bool(true, "Prior day POC / VAH / VAL", group = g_L)
@@ -61,7 +64,7 @@ sh_em     = input.bool(true, "Expected move (ATM straddle)", group = g_O)
 
 var g_D = "========= Lines, labels and table =========="
 max_pct   = input.float(5.0, "Only levels within this % of price", minval = 0.2, step = 0.1, group = g_D)
-merge_pts = input.float(0, "Merge levels closer than (points; 0 = auto: 4 bins)", minval = 0, step = 0.25, group = g_D)
+merge_pts = input.float(0, "Merge levels closer than (points; 0 = auto: NQ 20, ES 5, GC 4)", minval = 0, step = 0.25, group = g_D)
 line_from = input.string("Globex open (18:00)", "Lines start at", options = ["Globex open (18:00)", "N bars back"], group = g_D)
 line_back = input.int(150, "N bars back (if chosen above)", minval = 10, maxval = 2000, group = g_D)
 line_fwd  = input.int(20, "Lines extend N bars right", minval = 0, maxval = 200, group = g_D)
@@ -85,8 +88,8 @@ cr = syminfo.root
 isNQ = cr == "NQ" or cr == "MNQ"
 isES = cr == "ES" or cr == "MES"
 isGC = cr == "GC" or cr == "MGC"
-binSz = bin_in > 0 ? bin_in : isNQ ? 5.0 : isES ? 1.25 : isGC ? 1.0 : syminfo.mintick * 20
-mergeTol = merge_pts > 0 ? merge_pts : 4 * binSz
+binSz = bin_in > 0 ? bin_in : isNQ ? 2.5 : isES ? 0.5 : isGC ? 0.5 : syminfo.mintick * 10
+mergeTol = merge_pts > 0 ? merge_pts : isNQ ? 20.0 : isES ? 5.0 : isGC ? 4.0 : 8 * binSz
 
 type Prof
     int t0
@@ -359,6 +362,51 @@ f_pushProf(array<Lvl> a, Prof p, string tag, color col, int pri) =>
 f_fmt(float x) =>
     str.tostring(x, format.mintick)
 
+// one day's profile as filled step shapes anchored at the day's first bar: one shape below the value area, one
+// inside it, one above (shaded apart), plus the POC line across the day
+f_draw(map<int, float> vol, int b0, int b1, int dayBars, float poc, float vah, float val) =>
+    if vol.size() > 0
+        ks2 = vol.keys()
+        ks2.sort()
+        kLo = ks2.first()
+        kHi = ks2.last()
+        per = prof_rows > 0 ? math.max(int(math.ceil((kHi - kLo + 1) / float(prof_rows))), 1) : 1
+        array<float> rows = array.new<float>()
+        mx = 0.0
+        for k = kLo to kHi by per
+            sm = 0.0
+            for q = k to math.min(k + per - 1, kHi)
+                sm += nz(vol.get(q))
+            rows.push(sm)
+            mx := math.max(mx, sm)
+        wid = math.max(dayBars * prof_wid / 100.0, 5)
+        array<chart.point> pts = array.new<chart.point>()
+        int seg = -1
+        float prevHi = na
+        for r = 0 to rows.size() - 1
+            lo = (kLo + r * per) * binSz
+            hi = math.min(kLo + (r + 1) * per, kHi + 1) * binSz
+            mid = 0.5 * (lo + hi)
+            sg = mid < val ? 0 : mid > vah ? 2 : 1
+            if sg != seg
+                if pts.size() > 0
+                    pts.push(chart.point.from_index(b0, prevHi))
+                    polyline.new(pts, closed = true, line_color = color.new(color.black, 100), fill_color = seg == 1 ? c_va : c_vol)
+                pts := array.new<chart.point>()
+                pts.push(chart.point.from_index(b0, lo))
+                seg := sg
+            x = b0 + int(math.round(rows.get(r) / mx * wid))
+            pts.push(chart.point.from_index(x, lo))
+            pts.push(chart.point.from_index(x, hi))
+            prevHi := hi
+        if pts.size() > 0
+            pts.push(chart.point.from_index(b0, prevHi))
+            polyline.new(pts, closed = true, line_color = color.new(color.black, 100), fill_color = seg == 1 ? c_va : c_vol)
+        line.new(b0, poc, b1, poc, color = c_pocln, width = 2)
+        if sh_valn
+            line.new(b0, vah, b1, vah, color = color.new(c_prof, 40), style = line.style_dotted)
+            line.new(b0, val, b1, val, color = color.new(c_prof, 40), style = line.style_dotted)
+
 c_txt = chart.fg_color
 c_dim = color.new(chart.fg_color, 45)
 c_brd = color.new(chart.fg_color, 85)
@@ -374,6 +422,8 @@ if barstate.islast and timeframe.isintraday
         l.delete()
     for b in box.all
         b.delete()
+    for pl in polyline.all
+        pl.delete()
     array<Lvl> L = array.new<Lvl>()
 
     // ---- profile levels ----
@@ -527,36 +577,17 @@ if barstate.islast and timeframe.isintraday
         label.new(x1, m.px, m.name + "  " + f_fmt(m.px), style = label.style_label_left, color = color.new(m.col, 85),
              textcolor = m.col, size = f_lsize())
 
-    // ---- drawn profiles: the last N completed days on their own bars ----
+    // ---- drawn profiles: the last N completed days and today, each on its own bars ----
+    // width scale: the bar count of a full day (the prior day's, so today's profile keeps the same scale as it builds)
+    fullDay = not na(pday) ? math.max(pday.b1 - pday.b0, 50) : not na(today) ? math.max(bar_index - today.b0, 50) : 50
     if n_prof > 0 and hist.size() > 0
         for d = math.max(hist.size() - n_prof, 0) to hist.size() - 1
             p = hist.get(d)
-            if bar_index - p.b0 < 4900 and p.vol.size() > 0
-                ks2 = p.vol.keys()
-                ks2.sort()
-                kLo = ks2.first()
-                kHi = ks2.last()
-                per = int(math.ceil((kHi - kLo + 1) / float(prof_rows)))
-                mx = 0.0
-                array<float> rows = array.new<float>()
-                for k = kLo to kHi by per
-                    s = 0.0
-                    for q = k to math.min(k + per - 1, kHi)
-                        s += nz(p.vol.get(q))
-                    rows.push(s)
-                    mx := math.max(mx, s)
-                wid = math.max((p.b1 - p.b0) * prof_wid / 100.0, 5)
-                for r = 0 to rows.size() - 1
-                    lo = (kLo + r * per) * binSz
-                    hi = math.min(kLo + (r + 1) * per, kHi + 1) * binSz
-                    w = int(math.round(rows.get(r) / mx * wid))
-                    if w > 0
-                        inVA = hi > p.val and lo < p.vah
-                        isPoc = p.poc >= lo and p.poc < hi
-                        box.new(p.b0, hi, p.b0 + w, lo, border_width = 0, bgcolor = isPoc ? c_pocbin : inVA ? c_va : c_vol)
-                line.new(p.b0, p.poc, p.b1, p.poc, color = c_npoc, width = 1)
-                line.new(p.b0, p.vah, p.b1, p.vah, color = color.new(c_prof, 40), style = line.style_dotted)
-                line.new(p.b0, p.val, p.b1, p.val, color = color.new(c_prof, 40), style = line.style_dotted)
+            if bar_index - p.b0 < 4900
+                f_draw(p.vol, p.b0, p.b1, p.b1 - p.b0, p.poc, p.vah, p.val)
+    if sh_today and not na(today) and bar_index - today.b0 < 4900
+        [tp, th, tl] = f_levels(today.vol)
+        f_draw(today.vol, today.b0, bar_index, fullDay, tp, th, tl)
 
     // ---- table: ceilings (nearest at the bottom) and floors (nearest at the top) ----
     if sh_tab
