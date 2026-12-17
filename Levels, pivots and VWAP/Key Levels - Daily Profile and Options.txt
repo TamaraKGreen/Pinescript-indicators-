@@ -1,0 +1,601 @@
+// This source code is subject to the terms of the Mozilla Public License 2.0 at https://mozilla.org/MPL/2.0/
+// © notprofessorgreen
+
+//@version=6
+indicator("Key Levels: Daily Profile + Options", shorttitle = "Key Levels", overlay = true, max_lines_count = 500,
+     max_labels_count = 500, max_boxes_count = 500, max_bars_back = 5000)
+
+// One screen of reference levels for NQ / ES / GC futures (works on the ETFs and indexes too):
+// - Daily volume profile (the 18:00-17:00 futures day, no session profiles), built from 1-minute bars: prior day's
+//   POC / VAH / VAL and high / low / open / close; the week and month so far and the previous week and month, merged
+//   from the daily profiles; naked daily POCs (not traded through since their day ended). The last few days'
+//   profiles are drawn on their own bars.
+// - Options levels from TradingView option prices (OPRA): NQ uses QQQ, ES uses SPY, GC uses GLD, converted to the
+//   chart's price with the live futures / ETF ratio. TradingView has no options open interest, so positions are
+//   stood in for by each contract's volume over the last N sessions. Call walls, put walls, gamma flip,
+//   heaviest strikes, expected move (ATM straddle). Calculated from the last completed session, so they hold all day.
+// - Every level is a line with a label; levels within a few points of each other are merged into one.
+// - Table: ceilings above and floors below price, nearest first, with distance in points.
+// Use an intraday chart (1-15 minutes). Needs OPRA options data for the options levels.
+
+// ===================================================================================================================
+// Inputs
+// ===================================================================================================================
+var g_P = "========= Daily volume profile =========="
+bin_in    = input.float(0, "Bin size in points (0 = auto: NQ 5, ES 1.25, GC 1)", minval = 0, step = 0.25, group = g_P)
+va_pct    = input.int(70, "Value area %", minval = 50, maxval = 95, group = g_P)
+n_prof    = input.int(2, "Draw the last N days' profiles on their own bars (0 = none)", minval = 0, maxval = 5, group = g_P)
+prof_rows = input.int(60, "Rows per drawn profile", minval = 10, maxval = 100, group = g_P)
+prof_wid  = input.int(40, "Profile width (% of the day's bars)", minval = 5, maxval = 100, group = g_P)
+c_vol     = input.color(color.new(#5b9cf6, 70), "Profile", group = g_P)
+c_va      = input.color(color.new(#5b9cf6, 45), "Profile inside the value area", group = g_P)
+c_pocbin  = input.color(color.new(#ffb300, 20), "POC row", group = g_P)
+
+var g_L = "========= Profile levels =========="
+sh_pd     = input.bool(true, "Prior day POC / VAH / VAL", group = g_L)
+sh_ohlc   = input.bool(true, "Prior day high / low / open / close", group = g_L)
+sh_wk     = input.bool(true, "This week so far: POC / VAH / VAL", group = g_L)
+sh_pwk    = input.bool(true, "Previous week: POC / VAH / VAL", group = g_L)
+sh_mo     = input.bool(true, "This month so far: POC / VAH / VAL", group = g_L)
+sh_pmo    = input.bool(false, "Previous month: POC / VAH / VAL", group = g_L)
+sh_npoc   = input.bool(true, "Naked daily POCs", group = g_L)
+npoc_days = input.int(20, "Naked POCs: look back (days)", minval = 2, maxval = 60, group = g_L)
+
+var g_O = "========= Options levels =========="
+sh_opt    = input.bool(true, "Show options levels", group = g_O)
+und_mode  = input.string("Auto", "Options underlying", options = ["Auto", "Custom"], group = g_O,
+     tooltip = "Auto: NQ / MNQ use QQQ, ES / MES use SPY, GC / MGC use GLD; the ETFs and SPX / NDX use their own options.")
+und_sym   = input.symbol("NASDAQ:QQQ", "Custom underlying symbol", group = g_O)
+und_root  = input.string("QQQ", "Custom option root", group = g_O)
+exp_sel   = input.string("Nearest (today / next session)", "Expiry", options = ["Nearest (today / next session)", "This week's Friday", "Monthly (3rd Friday)", "Custom date"], group = g_O,
+     tooltip = "Nearest = the session after the last completed one (QQQ and SPY expire every weekday). Gold (GLD) uses that week's Friday instead.")
+exp_cust  = input.string("", "Custom expiry (YYMMDD)", group = g_O)
+n_side    = input.int(16, "Strikes each side of spot", minval = 4, maxval = 18, group = g_O,
+     tooltip = "One request per strike (puts below spot, calls above, both at the money). Pine allows about 40 requests on most plans; the profile uses one more. Lower this if TradingView reports too many requests.")
+step_in   = input.float(0, "Strike spacing (0 = auto: 1 for ETFs, 5 for SPX / NDX)", minval = 0, step = 0.5, group = g_O)
+oi_len    = input.int(5, "Positions = each contract's volume over the last N sessions", minval = 1, maxval = 20, group = g_O)
+n_walls   = input.int(2, "Call / put walls each side", minval = 1, maxval = 3, group = g_O)
+n_heavy   = input.int(3, "Heaviest strikes (most volume) to add", minval = 0, maxval = 6, group = g_O)
+sh_flip   = input.bool(true, "Gamma flip", group = g_O)
+sh_em     = input.bool(true, "Expected move (ATM straddle)", group = g_O)
+
+var g_D = "========= Lines, labels and table =========="
+max_pct   = input.float(5.0, "Only levels within this % of price", minval = 0.2, step = 0.1, group = g_D)
+merge_pts = input.float(0, "Merge levels closer than (points; 0 = auto: 4 bins)", minval = 0, step = 0.25, group = g_D)
+line_back = input.int(150, "Lines start N bars back", minval = 10, maxval = 2000, group = g_D)
+line_fwd  = input.int(20, "Lines extend N bars right", minval = 0, maxval = 200, group = g_D)
+lbl_size  = input.string("Small", "Label size", options = ["Tiny", "Small", "Normal"], group = g_D)
+sh_tab    = input.bool(true, "Show ceilings / floors table", group = g_D)
+tab_rows  = input.int(8, "Table rows each side", minval = 3, maxval = 12, group = g_D)
+tab_pos   = input.string("Top Right", "Table position", options = ["Top Right", "Top Left", "Bottom Right", "Bottom Left"], group = g_D)
+tab_size  = input.string("Small", "Table text size", options = ["Tiny", "Small", "Normal"], group = g_D)
+c_prof    = input.color(#5b9cf6, "Profile levels", group = g_D)
+c_ohlc    = input.color(#9e9e9e, "Prior day high / low / open / close", group = g_D)
+c_comp    = input.color(#26c6da, "Week / month levels", group = g_D)
+c_npoc    = input.color(#ffb300, "Naked POCs", group = g_D)
+c_call    = input.color(#ef5350, "Call walls (ceilings)", group = g_D)
+c_put     = input.color(#26a69a, "Put walls (floors)", group = g_D)
+c_opt     = input.color(#ab47bc, "Other options levels", group = g_D)
+
+// ===================================================================================================================
+// Daily volume profile
+// ===================================================================================================================
+cr = syminfo.root
+isNQ = cr == "NQ" or cr == "MNQ"
+isES = cr == "ES" or cr == "MES"
+isGC = cr == "GC" or cr == "MGC"
+binSz = bin_in > 0 ? bin_in : isNQ ? 5.0 : isES ? 1.25 : isGC ? 1.0 : syminfo.mintick * 20
+mergeTol = merge_pts > 0 ? merge_pts : 4 * binSz
+
+type Prof
+    int t0
+    int b0
+    int b1
+    float o
+    float h
+    float l
+    float c
+    float poc
+    float vah
+    float val
+    map<int, float> vol
+
+f_new(int t, int b) =>
+    Prof.new(t, b, b, na, na, na, na, na, na, na, map.new<int, float>())
+
+// add volume v spread evenly over the bins between lo and hi
+f_add(map<int, float> m, float lo, float hi, float v) =>
+    if not na(v) and v > 0 and not na(lo) and not na(hi)
+        k0 = int(math.floor(lo / binSz))
+        k1 = int(math.floor(hi / binSz))
+        per = v / (k1 - k0 + 1)
+        for k = k0 to k1
+            m.put(k, nz(m.get(k)) + per)
+
+f_merge(map<int, float> dst, map<int, float> src) =>
+    for [k, v] in src
+        dst.put(k, nz(dst.get(k)) + v)
+
+// POC = busiest bin; value area grown from the POC toward the busier neighbour until va_pct of the volume
+f_levels(map<int, float> m) =>
+    float poc = na
+    float vah = na
+    float val = na
+    if m.size() > 0
+        ks = m.keys()
+        ks.sort()
+        kLo = ks.first()
+        kHi = ks.last()
+        float tot = 0.0
+        int kp = kLo
+        float best = -1.0
+        for k = kLo to kHi
+            v = nz(m.get(k))
+            tot += v
+            if v > best
+                best := v
+                kp := k
+        lo = kp
+        hi = kp
+        acc = best
+        while acc < tot * va_pct / 100.0 and (lo > kLo or hi < kHi)
+            up = hi < kHi ? nz(m.get(hi + 1)) : -1.0
+            dn = lo > kLo ? nz(m.get(lo - 1)) : -1.0
+            if up >= dn
+                hi += 1
+                acc += up
+            else
+                lo -= 1
+                acc += dn
+        poc := (kp + 0.5) * binSz
+        vah := (hi + 1) * binSz
+        val := lo * binSz
+    [poc, vah, val]
+
+f_close(Prof p) =>
+    [a, b, c_] = f_levels(p.vol)
+    p.poc := a
+    p.vah := b
+    p.val := c_
+
+// 1-minute bars inside each chart bar (the chart bar itself on 1-minute and lower charts)
+useChart = timeframe.in_seconds() <= 60
+[lh, ll, lv] = request.security_lower_tf(syminfo.tickerid, "1", [high, low, volume], ignore_invalid_timeframe = true)
+
+newDay = timeframe.change("D")
+newWk = timeframe.change("W")
+newMo = timeframe.change("M")
+
+var Prof today = na
+var Prof pday = na
+var Prof wk = na
+var Prof pwk = na
+var Prof mo = na
+var Prof pmo = na
+var array<Prof> hist = array.new<Prof>()
+var array<float> npPx = array.new<float>()
+var array<int> npT = array.new<int>()
+
+if newDay
+    if not na(today) and today.vol.size() > 0
+        today.b1 := bar_index - 1
+        f_close(today)
+        pday := today
+        hist.push(today)
+        if hist.size() > 6
+            hist.shift()
+        npPx.push(today.poc)
+        npT.push(today.t0)
+        if na(wk)
+            wk := f_new(today.t0, today.b0)
+        f_merge(wk.vol, today.vol)
+        if na(mo)
+            mo := f_new(today.t0, today.b0)
+        f_merge(mo.vol, today.vol)
+    if newWk and not na(wk)
+        f_close(wk)
+        pwk := wk
+        wk := na
+    if newMo and not na(mo)
+        f_close(mo)
+        pmo := mo
+        mo := na
+    today := f_new(time, bar_index)
+    today.o := open
+
+if not na(today)
+    today.h := na(today.h) ? high : math.max(today.h, high)
+    today.l := na(today.l) ? low : math.min(today.l, low)
+    today.c := close
+    if useChart or lv.size() == 0
+        f_add(today.vol, low, high, volume)
+    else
+        for i = 0 to lv.size() - 1
+            f_add(today.vol, ll.get(i), lh.get(i), lv.get(i))
+
+// naked POCs: drop any traded through after its day ended, and any older than the look-back
+if npPx.size() > 0
+    for i = npPx.size() - 1 to 0
+        px = npPx.get(i)
+        tooOld = time - npT.get(i) > npoc_days * 86400000
+        hit = low <= px and high >= px
+        if tooOld or hit
+            npPx.remove(i)
+            npT.remove(i)
+
+// ===================================================================================================================
+// Options (Black-Scholes, rates ~ 0)
+// ===================================================================================================================
+undSymbol = und_mode == "Custom" ? und_sym : isNQ ? "NASDAQ:QQQ" : isES ? "AMEX:SPY" : isGC ? "AMEX:GLD" : syminfo.tickerid
+tk = syminfo.ticker
+root = und_mode == "Custom" ? und_root : isNQ ? "QQQ" : isES ? "SPY" : isGC ? "GLD" : tk == "SPX" ? "SPXW" : tk == "NDX" ? "NDXP" : tk
+isIndex = root == "SPXW" or root == "NDXP"
+step = step_in > 0 ? step_in : isIndex ? 5.0 : 1.0
+
+f_npdf(float x) =>
+    math.exp(-0.5 * x * x) / math.sqrt(2 * math.pi)
+
+f_ncdf(float x) =>
+    z = math.abs(x)
+    t = 1.0 / (1.0 + 0.2316419 * z)
+    p = 1.0 - f_npdf(z) * t * (0.319381530 + t * (-0.356563782 + t * (1.781477937 + t * (-1.821255978 + t * 1.330274429))))
+    x >= 0 ? p : 1.0 - p
+
+f_bs(float S, float K, float T, float sig, bool call) =>
+    sq = sig * math.sqrt(T)
+    d1 = (math.log(S / K) + 0.5 * sig * sig * T) / sq
+    d2 = d1 - sq
+    call ? S * f_ncdf(d1) - K * f_ncdf(d2) : K * f_ncdf(-d2) - S * f_ncdf(-d1)
+
+f_iv(float px, float S, float K, float T, bool call) =>
+    float iv = na
+    intrinsic = call ? math.max(S - K, 0) : math.max(K - S, 0)
+    if not na(px) and px > intrinsic and T > 0
+        lo = 0.01
+        hi = 5.0
+        for i = 0 to 40
+            mid = 0.5 * (lo + hi)
+            if f_bs(S, K, T, mid, call) > px
+                hi := mid
+            else
+                lo := mid
+        iv := 0.5 * (lo + hi)
+    iv
+
+f_gamma(float S, float K, float T, float sig) =>
+    sq = sig * math.sqrt(T)
+    d1 = (math.log(S / K) + 0.5 * sig * sig * T) / sq
+    f_npdf(d1) / (S * sq)
+
+f_kstr(float k) =>
+    str.tostring(k, "0.0##")
+
+f_money(float x) =>
+    a = math.abs(x)
+    a >= 1e9 ? "$" + str.tostring(a / 1e9, "0.0") + "B" : a >= 1e6 ? "$" + str.tostring(a / 1e6, "0") + "M" : "$" + str.tostring(a / 1e3, "0") + "K"
+
+// the underlying's last completed session: [close, session open time]. Before 16:15 New York on a trading day that is
+// the previous session; after it (and at weekends) the latest one.
+[uC0, uC1, uT0, uT1] = request.security(undSymbol, "D", [close, close[1], time, time[1]], lookahead = barmerge.lookahead_on, ignore_invalid_symbol = true)
+[undPx, uT] = request.security(undSymbol, timeframe.period, [close, time], ignore_invalid_symbol = true)
+
+nyMin = hour(timenow, "America/New_York") * 60 + minute(timenow, "America/New_York")
+todayNY = str.format_time(timenow, "yyMMdd", "America/New_York")
+latestIsToday = str.format_time(uT0, "yyMMdd", "America/New_York") == todayNY
+usePrev = latestIsToday and nyMin < 975
+snapS = usePrev ? uC1 : uC0
+snapT = usePrev ? uT1 : uT0
+
+// contract [price, volume over N sessions] as of the snapshot session
+f_opt(string sym) =>
+    [c0, c1, v0, v1, t0, t1] = request.security(sym, "D", [close, close[1], math.sum(volume, oi_len), math.sum(volume, oi_len)[1], time, time[1]],
+         lookahead = barmerge.lookahead_on, ignore_invalid_symbol = true)
+    c = usePrev ? c1 : c0
+    v = usePrev ? v1 : v0
+    t = usePrev ? t1 : t0
+    ok = not na(c) and not na(t) and math.abs(t - snapT) < 12 * 3600000
+    [ok ? c : na, ok ? v : na]
+
+f_dayAfter(int t) =>
+    int x = t + 86400000
+    for i = 0 to 3
+        dw = dayofweek(x, "America/New_York")
+        if dw == dayofweek.saturday or dw == dayofweek.sunday
+            x += 86400000
+    x
+
+f_expiry(int snap) =>
+    int e = f_dayAfter(snap)
+    // GLD has no daily expiries: its "nearest" is the week's Friday
+    if exp_sel == "This week's Friday" or (isGC and exp_sel == "Nearest (today / next session)")
+        for i = 0 to 6
+            if dayofweek(e, "America/New_York") != dayofweek.friday
+                e += 86400000
+    else if exp_sel == "Monthly (3rd Friday)"
+        for i = 0 to 40
+            d = dayofmonth(e, "America/New_York")
+            if dayofweek(e, "America/New_York") == dayofweek.friday and d >= 15 and d <= 21
+                break
+            e += 86400000
+    e
+
+// strike grid fixed when the chart loads (Pine can only fetch, on live bars, symbols it fetched while loading)
+var float aS = na
+var int aT = na
+if barstate.islastconfirmedhistory
+    aS := snapS
+    aT := snapT
+
+sameSym = undSymbol == ticker.standard(syminfo.tickerid)
+var float ratioS = na
+if not sameSym and not na(undPx) and undPx > 0 and uT == time
+    rr = close / undPx
+    ratioS := na(ratioS) ? rr : ratioS + (rr - ratioS) * 2.0 / 31
+ratio = sameSym ? 1.0 : na(ratioS) ? close / undPx : ratioS
+
+// ===================================================================================================================
+// Collect, merge, draw
+// ===================================================================================================================
+type Lvl
+    float px
+    string name
+    color col
+    int pri
+
+f_lsize() =>
+    lbl_size == "Tiny" ? size.tiny : lbl_size == "Normal" ? size.normal : size.small
+
+f_push(array<Lvl> a, float px, string name, color col, int pri) =>
+    if not na(px) and math.abs(px - close) / close * 100 <= max_pct
+        a.push(Lvl.new(px, name, col, pri))
+
+f_pushProf(array<Lvl> a, Prof p, string tag, color col, int pri) =>
+    if not na(p)
+        f_push(a, p.poc, tag + " POC", col, pri + 1)
+        f_push(a, p.vah, tag + " VAH", col, pri)
+        f_push(a, p.val, tag + " VAL", col, pri)
+
+f_fmt(float x) =>
+    str.tostring(x, format.mintick)
+
+c_txt = chart.fg_color
+c_dim = color.new(chart.fg_color, 45)
+c_brd = color.new(chart.fg_color, 85)
+tsz = tab_size == "Tiny" ? size.tiny : tab_size == "Normal" ? size.normal : size.small
+var table tbl = table.new(tab_pos == "Top Left" ? position.top_left : tab_pos == "Bottom Right" ? position.bottom_right :
+     tab_pos == "Bottom Left" ? position.bottom_left : position.top_right, 6, 16, bgcolor = color.new(chart.bg_color, 5),
+     border_color = c_brd, border_width = 1, frame_color = c_brd, frame_width = 1)
+
+if barstate.islast and timeframe.isintraday
+    for l in line.all
+        l.delete()
+    for l in label.all
+        l.delete()
+    for b in box.all
+        b.delete()
+    array<Lvl> L = array.new<Lvl>()
+
+    // ---- profile levels ----
+    if sh_pd
+        f_pushProf(L, pday, "PD", c_prof, 6)
+    if sh_ohlc and not na(pday)
+        f_push(L, pday.h, "PD high", c_ohlc, 5)
+        f_push(L, pday.l, "PD low", c_ohlc, 5)
+        f_push(L, pday.o, "PD open", c_ohlc, 3)
+        f_push(L, pday.c, "PD close", c_ohlc, 4)
+    if sh_wk and not na(wk)
+        f_close(wk)
+        f_pushProf(L, wk, "Week", c_comp, 4)
+    if sh_pwk
+        f_pushProf(L, pwk, "Prev week", c_comp, 4)
+    if sh_mo and not na(mo)
+        f_close(mo)
+        f_pushProf(L, mo, "Month", c_comp, 4)
+    if sh_pmo
+        f_pushProf(L, pmo, "Prev month", c_comp, 3)
+    if sh_npoc and npPx.size() > 0
+        for i = 0 to npPx.size() - 1
+            if na(pday) or npT.get(i) != pday.t0
+                f_push(L, npPx.get(i), "Naked POC " + str.format_time(npT.get(i) + 86400000, "MM-dd", "America/New_York"), c_npoc, 4)
+
+    // ---- options levels ----
+    string optNote = sh_opt ? "options: no prices found" : "options: off"
+    if sh_opt
+        S = snapS
+        expT = f_expiry(na(aT) ? snapT : aT)
+        yymmdd = exp_sel == "Custom date" and exp_cust != "" ? exp_cust : str.format_time(expT, "yyMMdd", "America/New_York")
+        closeT = timestamp("America/New_York", 2000 + int(str.tonumber(str.substring(yymmdd, 0, 2))), int(str.tonumber(str.substring(yymmdd, 2, 4))),
+             int(str.tonumber(str.substring(yymmdd, 4, 6))), 16, 0)
+        snapClose = timestamp("America/New_York", year(snapT, "America/New_York"), month(snapT, "America/New_York"), dayofmonth(snapT, "America/New_York"), 16, 0)
+        T = math.max(closeT - snapClose, 3600000) / (365.0 * 86400000)
+        k0 = math.round((na(aS) ? S : aS) / step) * step
+        array<float> ks = array.new<float>()
+        array<float> gC = array.new<float>()
+        array<float> gP = array.new<float>()
+        array<float> sC = array.new<float>()
+        array<float> sP = array.new<float>()
+        array<float> vC = array.new<float>()
+        array<float> vP = array.new<float>()
+        array<float> vT = array.new<float>()
+        float straddle = na
+        int used = 0
+        for i = -n_side to n_side
+            k = k0 + i * step
+            float pc = na
+            float vc = na
+            float pp = na
+            float vp = na
+            if k >= k0
+                [a1, b1] = f_opt("OPRA:" + root + yymmdd + "C" + f_kstr(k))
+                pc := a1
+                vc := b1
+            if k <= k0
+                [a2, b2] = f_opt("OPRA:" + root + yymmdd + "P" + f_kstr(k))
+                pp := a2
+                vp := b2
+            if k == k0 and not na(pc) and not na(pp)
+                straddle := pc + pp
+            ivc = f_iv(pc, S, k, T, true)
+            ivp = f_iv(pp, S, k, T, false)
+            gc = na(ivc) or na(vc) ? 0.0 : f_gamma(S, k, T, ivc) * vc * 100 * S * S * 0.01
+            gp = na(ivp) or na(vp) ? 0.0 : -f_gamma(S, k, T, ivp) * vp * 100 * S * S * 0.01
+            used += (na(vc) ? 0 : 1) + (na(vp) ? 0 : 1)
+            ks.push(k)
+            gC.push(gc)
+            gP.push(gp)
+            sC.push(ivc)
+            sP.push(ivp)
+            vC.push(nz(vc))
+            vP.push(nz(vp))
+            vT.push(nz(vc) + nz(vp))
+        n = ks.size()
+        if used > 0 and not na(ratio)
+            optNote := root + " " + yymmdd + " · prices of " + str.format_time(snapT, "MM-dd", "America/New_York") + " · " + str.tostring(used) + " contracts"
+            cIdx = gC.sort_indices(order.descending)
+            pIdx = gP.sort_indices(order.ascending)
+            for r = 0 to n_walls - 1
+                ic = cIdx.get(r)
+                ip = pIdx.get(r)
+                if gC.get(ic) > 0
+                    f_push(L, ks.get(ic) * ratio, "Call wall " + str.tostring(r + 1) + " (" + f_kstr(ks.get(ic)) + ", " + f_money(gC.get(ic)) + ")", c_call, 7 - r)
+                if gP.get(ip) < 0
+                    f_push(L, ks.get(ip) * ratio, "Put wall " + str.tostring(r + 1) + " (" + f_kstr(ks.get(ip)) + ", " + f_money(-gP.get(ip)) + ")", c_put, 7 - r)
+            if n_heavy > 0
+                vIdx = vT.sort_indices(order.descending)
+                for r = 0 to n_heavy - 1
+                    i = vIdx.get(r)
+                    if vT.get(i) > 0
+                        f_push(L, ks.get(i) * ratio, "Heavy strike " + f_kstr(ks.get(i)) + " (" + str.tostring(vT.get(i), "#,###") + ")", c_opt, 3)
+            if sh_flip
+                float flip = na
+                float prevG = na
+                float prevX = na
+                kLo = ks.first()
+                kHi = ks.last()
+                for j = 0 to 60
+                    x = kLo + (kHi - kLo) * j / 60.0
+                    gs = 0.0
+                    for i = 0 to n - 1
+                        k = ks.get(i)
+                        gs += (na(sC.get(i)) ? 0.0 : f_gamma(x, k, T, sC.get(i)) * vC.get(i)) - (na(sP.get(i)) ? 0.0 : f_gamma(x, k, T, sP.get(i)) * vP.get(i))
+                    if not na(prevG) and math.sign(gs) != math.sign(prevG) and prevG != 0
+                        cand = prevX + (x - prevX) * prevG / (prevG - gs)
+                        if na(flip) or math.abs(cand - S) < math.abs(flip - S)
+                            flip := cand
+                    prevG := gs
+                    prevX := x
+                if not na(flip)
+                    f_push(L, flip * ratio, "Gamma flip (" + str.tostring(flip, "0.00") + ")", c_opt, 6)
+            if sh_em and not na(straddle)
+                f_push(L, (S + straddle) * ratio, "Expected move + (" + str.tostring(straddle, "0.00") + ")", c_opt, 4)
+                f_push(L, (S - straddle) * ratio, "Expected move − (" + str.tostring(straddle, "0.00") + ")", c_opt, 4)
+
+    // ---- merge levels within the tolerance (price and colour of the highest-priority one) ----
+    array<Lvl> M = array.new<Lvl>()
+    if L.size() > 0
+        idx = array.new<float>()
+        for l in L
+            idx.push(l.px)
+        ord = idx.sort_indices(order.ascending)
+        Lvl cur = na
+        float lastPx = na
+        for j = 0 to ord.size() - 1
+            l = L.get(ord.get(j))
+            if na(cur) or l.px - lastPx > mergeTol
+                if not na(cur)
+                    M.push(cur)
+                cur := Lvl.new(l.px, l.name, l.col, l.pri)
+            else
+                if l.pri > cur.pri
+                    cur.px := l.px
+                    cur.col := l.col
+                    cur.pri := l.pri
+                    cur.name := l.name + " + " + cur.name
+                else
+                    cur.name := cur.name + " + " + l.name
+            lastPx := l.px
+        M.push(cur)
+
+    // ---- lines and labels ----
+    x1 = bar_index + line_fwd
+    for m in M
+        line.new(bar_index - line_back, m.px, x1, m.px, color = m.col, width = m.pri >= 6 ? 2 : 1,
+             style = m.pri >= 5 ? line.style_solid : line.style_dashed)
+        label.new(x1, m.px, m.name + "  " + f_fmt(m.px), style = label.style_label_left, color = color.new(m.col, 85),
+             textcolor = m.col, size = f_lsize())
+
+    // ---- drawn profiles: the last N completed days on their own bars ----
+    if n_prof > 0 and hist.size() > 0
+        for d = math.max(hist.size() - n_prof, 0) to hist.size() - 1
+            p = hist.get(d)
+            if bar_index - p.b0 < 4900 and p.vol.size() > 0
+                ks2 = p.vol.keys()
+                ks2.sort()
+                kLo = ks2.first()
+                kHi = ks2.last()
+                per = int(math.ceil((kHi - kLo + 1) / float(prof_rows)))
+                mx = 0.0
+                array<float> rows = array.new<float>()
+                for k = kLo to kHi by per
+                    s = 0.0
+                    for q = k to math.min(k + per - 1, kHi)
+                        s += nz(p.vol.get(q))
+                    rows.push(s)
+                    mx := math.max(mx, s)
+                wid = math.max((p.b1 - p.b0) * prof_wid / 100.0, 5)
+                for r = 0 to rows.size() - 1
+                    lo = (kLo + r * per) * binSz
+                    hi = math.min(kLo + (r + 1) * per, kHi + 1) * binSz
+                    w = int(math.round(rows.get(r) / mx * wid))
+                    if w > 0
+                        inVA = hi > p.val and lo < p.vah
+                        isPoc = p.poc >= lo and p.poc < hi
+                        box.new(p.b0, hi, p.b0 + w, lo, border_width = 0, bgcolor = isPoc ? c_pocbin : inVA ? c_va : c_vol)
+                line.new(p.b0, p.poc, p.b1, p.poc, color = c_npoc, width = 1)
+                line.new(p.b0, p.vah, p.b1, p.vah, color = color.new(c_prof, 40), style = line.style_dotted)
+                line.new(p.b0, p.val, p.b1, p.val, color = color.new(c_prof, 40), style = line.style_dotted)
+
+    // ---- table: ceilings (nearest at the bottom) and floors (nearest at the top) ----
+    if sh_tab
+        table.clear(tbl, 0, 0, 5, 15)
+        array<Lvl> up = array.new<Lvl>()
+        array<Lvl> dn = array.new<Lvl>()
+        for m in M
+            if m.px > close
+                up.push(m)
+            else
+                dn.unshift(m)
+        nUp = math.min(up.size(), tab_rows)
+        nDn = math.min(dn.size(), tab_rows)
+        table.cell(tbl, 0, 0, "CEILINGS", text_color = c_call, text_size = tsz, text_halign = text.align_left)
+        table.cell(tbl, 3, 0, "FLOORS", text_color = c_put, text_size = tsz, text_halign = text.align_left)
+        table.merge_cells(tbl, 0, 0, 2, 0)
+        table.merge_cells(tbl, 3, 0, 5, 0)
+        for r = 0 to tab_rows - 1
+            if r < nUp
+                m = up.get(nUp - 1 - r)
+                near = r == nUp - 1
+                table.cell(tbl, 0, r + 1, m.name, text_color = near ? c_txt : c_dim, text_size = tsz, text_halign = text.align_left,
+                     bgcolor = near ? color.new(c_call, 80) : na)
+                table.cell(tbl, 1, r + 1, f_fmt(m.px), text_color = m.col, text_size = tsz, text_font_family = font.family_monospace,
+                     bgcolor = near ? color.new(c_call, 80) : na)
+                table.cell(tbl, 2, r + 1, "+" + str.tostring(m.px - close, "0.00"), text_color = c_dim, text_size = tsz,
+                     text_font_family = font.family_monospace, bgcolor = near ? color.new(c_call, 80) : na)
+            if r < nDn
+                m = dn.get(r)
+                near = r == 0
+                table.cell(tbl, 3, r + 1, f_fmt(m.px), text_color = m.col, text_size = tsz, text_font_family = font.family_monospace,
+                     bgcolor = near ? color.new(c_put, 80) : na)
+                table.cell(tbl, 4, r + 1, m.name, text_color = near ? c_txt : c_dim, text_size = tsz, text_halign = text.align_left,
+                     bgcolor = near ? color.new(c_put, 80) : na)
+                table.cell(tbl, 5, r + 1, "−" + str.tostring(close - m.px, "0.00"), text_color = c_dim, text_size = tsz,
+                     text_font_family = font.family_monospace, bgcolor = near ? color.new(c_put, 80) : na)
+        // now: price against the prior day's value area and POC
+        string where = ""
+        if not na(pday)
+            where := (close > pday.vah ? "above PD value area" : close < pday.val ? "below PD value area" : "inside PD value area") +
+                 (close > pday.poc ? ", above PD POC " : ", below PD POC ") + f_fmt(pday.poc)
+        table.cell(tbl, 0, tab_rows + 1, "NOW " + f_fmt(close) + "  " + where, text_color = c_txt, text_size = tsz, text_halign = text.align_left)
+        table.merge_cells(tbl, 0, tab_rows + 1, 5, tab_rows + 1)
+        table.cell(tbl, 0, tab_rows + 2, optNote, text_color = c_dim, text_size = size.tiny, text_halign = text.align_left)
+        table.merge_cells(tbl, 0, tab_rows + 2, 5, tab_rows + 2)
