@@ -287,18 +287,29 @@ nyMin = hour(timenow, "America/New_York") * 60 + minute(timenow, "America/New_Yo
 todayNY = str.format_time(timenow, "yyMMdd", "America/New_York")
 latestIsToday = str.format_time(uT0, "yyMMdd", "America/New_York") == todayNY
 usePrev = latestIsToday and nyMin < 975
-snapS = usePrev ? uC1 : uC0
-snapT = usePrev ? uT1 : uT0
+liveS = usePrev ? uC1 : uC0
+liveT = usePrev ? uT1 : uT0
+
+// The snapshot session, strike grid and expiry are all fixed when the chart loads: TradingView only lets a script fetch,
+// on live bars, the contracts it fetched while loading. A chart left open past the 16:15 roll keeps the loaded day's
+// levels (still priced consistently) and the table asks for a reload.
+var float aS = na
+var int aT = na
+if barstate.islastconfirmedhistory
+    aS := liveS
+    aT := liveT
+snapS = na(aT) ? liveS : aS
+snapT = na(aT) ? liveT : aT
+stale = not na(aT) and not na(liveT) and math.abs(liveT - aT) > 12 * 3600000
 
 // contract [price, volume over N sessions] as of the snapshot session
 f_opt(string sym) =>
     [c0, c1, v0, v1, t0, t1] = request.security(sym, "D", [close, close[1], math.sum(volume, oi_len), math.sum(volume, oi_len)[1], time, time[1]],
          lookahead = barmerge.lookahead_on, ignore_invalid_symbol = true)
-    c = usePrev ? c1 : c0
-    v = usePrev ? v1 : v0
-    t = usePrev ? t1 : t0
-    ok = not na(c) and not na(t) and math.abs(t - snapT) < 12 * 3600000
-    [ok ? c : na, ok ? v : na]
+    // whichever of the contract's last two daily bars is the snapshot session
+    m0 = not na(t0) and math.abs(t0 - snapT) < 12 * 3600000
+    m1 = not na(t1) and math.abs(t1 - snapT) < 12 * 3600000
+    [m0 ? c0 : m1 ? c1 : na, m0 ? v0 : m1 ? v1 : na]
 
 f_dayAfter(int t) =>
     int x = t + 86400000
@@ -322,13 +333,6 @@ f_expiry(int snap) =>
                 break
             e += 86400000
     e
-
-// strike grid fixed when the chart loads (Pine can only fetch, on live bars, symbols it fetched while loading)
-var float aS = na
-var int aT = na
-if barstate.islastconfirmedhistory
-    aS := snapS
-    aT := snapT
 
 sameSym = undSymbol == ticker.standard(syminfo.tickerid)
 var float ratioS = na
@@ -453,13 +457,13 @@ if barstate.islast and timeframe.isintraday
     string optNote = sh_opt ? "options: no prices found" : "options: off"
     if sh_opt
         S = snapS
-        expT = f_expiry(na(aT) ? snapT : aT)
+        expT = f_expiry(snapT)
         yymmdd = exp_sel == "Custom date" and exp_cust != "" ? exp_cust : str.format_time(expT, "yyMMdd", "America/New_York")
         closeT = timestamp("America/New_York", 2000 + int(str.tonumber(str.substring(yymmdd, 0, 2))), int(str.tonumber(str.substring(yymmdd, 2, 4))),
              int(str.tonumber(str.substring(yymmdd, 4, 6))), 16, 0)
         snapClose = timestamp("America/New_York", year(snapT, "America/New_York"), month(snapT, "America/New_York"), dayofmonth(snapT, "America/New_York"), 16, 0)
         T = math.max(closeT - snapClose, 3600000) / (365.0 * 86400000)
-        k0 = math.round((na(aS) ? S : aS) / step) * step
+        k0 = math.round(S / step) * step
         array<float> ks = array.new<float>()
         array<float> gC = array.new<float>()
         array<float> gP = array.new<float>()
@@ -540,6 +544,8 @@ if barstate.islast and timeframe.isintraday
             if sh_em and not na(straddle)
                 f_push(L, (S + straddle) * ratio, "Expected move + (" + str.tostring(straddle, "0.00") + ")", c_opt, 4)
                 f_push(L, (S - straddle) * ratio, "Expected move − (" + str.tostring(straddle, "0.00") + ")", c_opt, 4)
+        if stale
+            optNote := optNote + " · a newer session has closed: reload the chart for its levels"
 
     // ---- merge levels within the tolerance (price and colour of the highest-priority one) ----
     array<Lvl> M = array.new<Lvl>()
@@ -631,5 +637,5 @@ if barstate.islast and timeframe.isintraday
                  (close > pday.poc ? ", above PD POC " : ", below PD POC ") + f_fmt(pday.poc)
         table.cell(tbl, 0, tab_rows + 1, "NOW " + f_fmt(close) + "  " + where, text_color = c_txt, text_size = tsz, text_halign = text.align_left)
         table.merge_cells(tbl, 0, tab_rows + 1, 5, tab_rows + 1)
-        table.cell(tbl, 0, tab_rows + 2, optNote, text_color = c_dim, text_size = size.tiny, text_halign = text.align_left)
+        table.cell(tbl, 0, tab_rows + 2, optNote, text_color = sh_opt and stale ? c_call : c_dim, text_size = size.tiny, text_halign = text.align_left)
         table.merge_cells(tbl, 0, tab_rows + 2, 5, tab_rows + 2)
