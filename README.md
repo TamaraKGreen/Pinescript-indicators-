@@ -4,7 +4,7 @@ TradingView indicators for NQ / ES / GC, most with statistics tables built from 
 [`nq-futures-stats-research`](https://github.com/TamaraKGreen/nq-futures-stats-research). Paste a `.txt` file into the
 Pine Editor. The volatility indicators have publishing guides in `Volatility and options/TradingView guides/`.
 
-**92 indicators in 8 folders.** Each table lists the file, the title it shows in TradingView, and its Pine version.
+**93 indicators in 8 folders.** Each table lists the file, the title it shows in TradingView, and its Pine version.
 For where each one's numbers come from, and which have since been corrected by the research, see
 [`STATUS.md`](https://github.com/TamaraKGreen/nq-futures-stats-research/blob/main/STATUS.md) in the research repo.
 
@@ -96,7 +96,7 @@ For where each one's numbers come from, and which have since been corrected by t
 | [`Time based ranges with stats.txt`](<Time-based ranges and hourly/Time based ranges with stats.txt>) | Time based ranges with stats | v5 |
 | [`Time based retracement by DOW - stats.txt`](<Time-based ranges and hourly/Time based retracement by DOW - stats.txt>) | Time based retracement by DOW - stats | v5 |
 
-## Levels, pivots and VWAP (8)
+## Levels, pivots and VWAP (9)
 
 | File | Title in TradingView | Pine |
 |---|---|---|
@@ -104,6 +104,7 @@ For where each one's numbers come from, and which have since been corrected by t
 | [`Daily High Low probability zones.txt`](<Levels, pivots and VWAP/Daily High Low probability zones.txt>) | Daily Segment Probabilities | v5 |
 | [`Daily close stats.txt`](<Levels, pivots and VWAP/Daily close stats.txt>) | Daily close statistics | v5 |
 | [`Expected Volatility (original).txt`](<Levels, pivots and VWAP/Expected Volatility (original).txt>) | Expected Volatility (Log-Transformed) | v5 |
+| [`Key Levels - Daily Profile and Options.txt`](<Levels, pivots and VWAP/Key Levels - Daily Profile and Options.txt>) | Key Levels: Daily Profile + Options | v6 |
 | [`MTF OHLC Lines with Breakout & Retracement Labels.txt`](<Levels, pivots and VWAP/MTF OHLC Lines with Breakout & Retracement Labels.txt>) | MTF OHLC Lines with Breakout, Retracement & Fibs | v6 |
 | [`MTF OHLC retracement stats.txt`](<Levels, pivots and VWAP/MTF OHLC retracement stats.txt>) | MTF OHLC stats | v5 |
 | [`Statistical VWAP study Session and RTH VWAP.txt`](<Levels, pivots and VWAP/Statistical VWAP study Session and RTH VWAP.txt>) | Session & RTH VWAP | v5 |
