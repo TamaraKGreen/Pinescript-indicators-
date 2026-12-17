@@ -31,7 +31,6 @@ prof_rows = input.int(0, "Max rows per drawn profile (0 = one row per bin)", min
 prof_wid  = input.int(60, "Profile width (% of a day's bars)", minval = 5, maxval = 100, group = g_P)
 c_vol     = input.color(color.new(#9598a1, 78), "Profile outside the value area", group = g_P)
 c_va      = input.color(color.new(#9598a1, 58), "Profile inside the value area", group = g_P)
-c_pocln   = input.color(#f5a623, "Profile POC line", group = g_P)
 sh_valn   = input.bool(false, "Dotted VAH / VAL lines on drawn profiles", group = g_P)
 
 var g_L = "========= Profile levels =========="
@@ -73,13 +72,12 @@ sh_tab    = input.bool(true, "Show ceilings / floors table", group = g_D)
 tab_rows  = input.int(8, "Table rows each side", minval = 3, maxval = 12, group = g_D)
 tab_pos   = input.string("Top Right", "Table position", options = ["Top Right", "Top Left", "Bottom Right", "Bottom Left"], group = g_D)
 tab_size  = input.string("Small", "Table text size", options = ["Tiny", "Small", "Normal"], group = g_D)
-c_prof    = input.color(#5b9cf6, "Profile levels", group = g_D)
-c_ohlc    = input.color(#9e9e9e, "Prior day high / low / open / close", group = g_D)
-c_comp    = input.color(#26c6da, "Week / month levels", group = g_D)
-c_npoc    = input.color(#ffb300, "Naked POCs", group = g_D)
-c_call    = input.color(#ef5350, "Call walls (ceilings)", group = g_D)
-c_put     = input.color(#26a69a, "Put walls (floors)", group = g_D)
-c_opt     = input.color(#ab47bc, "Other options levels", group = g_D)
+c_vp      = input.color(#9e9e9e, "Volume profile levels (VAH / VAL, prior day high / low / open / close)", group = g_D)
+c_poc     = input.color(#ef5350, "POCs (levels, naked POCs and the drawn profiles' POC lines)", group = g_D)
+c_optl    = input.color(#2196f3, "Options levels", group = g_D)
+// table headings and the nearest-level highlight
+c_up = #ef5350
+c_dn = #26a69a
 
 // ===================================================================================================================
 // Daily volume profile
@@ -359,7 +357,7 @@ f_push(array<Lvl> a, float px, string name, color col, int pri) =>
 
 f_pushProf(array<Lvl> a, Prof p, string tag, color col, int pri) =>
     if not na(p)
-        f_push(a, p.poc, tag + " POC", col, pri + 1)
+        f_push(a, p.poc, tag + " POC", c_poc, pri + 1)
         f_push(a, p.vah, tag + " VAH", col, pri)
         f_push(a, p.val, tag + " VAL", col, pri)
 
@@ -406,10 +404,10 @@ f_draw(map<int, float> vol, int b0, int b1, int dayBars, float poc, float vah, f
         if pts.size() > 0
             pts.push(chart.point.from_index(b0, prevHi))
             polyline.new(pts, closed = true, line_color = color.new(color.black, 100), fill_color = seg == 1 ? c_va : c_vol)
-        line.new(b0, poc, b1, poc, color = c_pocln, width = 2)
+        line.new(b0, poc, b1, poc, color = c_poc, width = 2)
         if sh_valn
-            line.new(b0, vah, b1, vah, color = color.new(c_prof, 40), style = line.style_dotted)
-            line.new(b0, val, b1, val, color = color.new(c_prof, 40), style = line.style_dotted)
+            line.new(b0, vah, b1, vah, color = color.new(c_vp, 40), style = line.style_dotted)
+            line.new(b0, val, b1, val, color = color.new(c_vp, 40), style = line.style_dotted)
 
 c_txt = chart.fg_color
 c_dim = color.new(chart.fg_color, 45)
@@ -432,26 +430,26 @@ if barstate.islast and timeframe.isintraday
 
     // ---- profile levels ----
     if sh_pd
-        f_pushProf(L, pday, "PD", c_prof, 6)
+        f_pushProf(L, pday, "PD", c_vp, 6)
     if sh_ohlc and not na(pday)
-        f_push(L, pday.h, "PD high", c_ohlc, 5)
-        f_push(L, pday.l, "PD low", c_ohlc, 5)
-        f_push(L, pday.o, "PD open", c_ohlc, 3)
-        f_push(L, pday.c, "PD close", c_ohlc, 4)
+        f_push(L, pday.h, "PD high", c_vp, 5)
+        f_push(L, pday.l, "PD low", c_vp, 5)
+        f_push(L, pday.o, "PD open", c_vp, 3)
+        f_push(L, pday.c, "PD close", c_vp, 4)
     if sh_wk and not na(wk)
         f_close(wk)
-        f_pushProf(L, wk, "Week", c_comp, 4)
+        f_pushProf(L, wk, "Week", c_vp, 4)
     if sh_pwk
-        f_pushProf(L, pwk, "Prev week", c_comp, 4)
+        f_pushProf(L, pwk, "Prev week", c_vp, 4)
     if sh_mo and not na(mo)
         f_close(mo)
-        f_pushProf(L, mo, "Month", c_comp, 4)
+        f_pushProf(L, mo, "Month", c_vp, 4)
     if sh_pmo
-        f_pushProf(L, pmo, "Prev month", c_comp, 3)
+        f_pushProf(L, pmo, "Prev month", c_vp, 3)
     if sh_npoc and npPx.size() > 0
         for i = 0 to npPx.size() - 1
             if na(pday) or npT.get(i) != pday.t0
-                f_push(L, npPx.get(i), "Naked POC " + str.format_time(npT.get(i) + 86400000, "MM-dd", "America/New_York"), c_npoc, 4)
+                f_push(L, npPx.get(i), "Naked POC " + str.format_time(npT.get(i) + 86400000, "MM-dd", "America/New_York"), c_poc, 4)
 
     // ---- options levels ----
     string optNote = sh_opt ? "options: no prices found" : "options: off"
@@ -512,15 +510,15 @@ if barstate.islast and timeframe.isintraday
                 ic = cIdx.get(r)
                 ip = pIdx.get(r)
                 if gC.get(ic) > 0
-                    f_push(L, ks.get(ic) * ratio, "Call wall " + str.tostring(r + 1) + " (" + f_kstr(ks.get(ic)) + ", " + f_money(gC.get(ic)) + ")", c_call, 7 - r)
+                    f_push(L, ks.get(ic) * ratio, "Call wall " + str.tostring(r + 1) + " (" + f_kstr(ks.get(ic)) + ", " + f_money(gC.get(ic)) + ")", c_optl, 7 - r)
                 if gP.get(ip) < 0
-                    f_push(L, ks.get(ip) * ratio, "Put wall " + str.tostring(r + 1) + " (" + f_kstr(ks.get(ip)) + ", " + f_money(-gP.get(ip)) + ")", c_put, 7 - r)
+                    f_push(L, ks.get(ip) * ratio, "Put wall " + str.tostring(r + 1) + " (" + f_kstr(ks.get(ip)) + ", " + f_money(-gP.get(ip)) + ")", c_optl, 7 - r)
             if n_heavy > 0
                 vIdx = vT.sort_indices(order.descending)
                 for r = 0 to n_heavy - 1
                     i = vIdx.get(r)
                     if vT.get(i) > 0
-                        f_push(L, ks.get(i) * ratio, "Heavy strike " + f_kstr(ks.get(i)) + " (" + str.tostring(vT.get(i), "#,###") + ")", c_opt, 3)
+                        f_push(L, ks.get(i) * ratio, "Heavy strike " + f_kstr(ks.get(i)) + " (" + str.tostring(vT.get(i), "#,###") + ")", c_optl, 3)
             if sh_flip
                 float flip = na
                 float prevG = na
@@ -540,10 +538,10 @@ if barstate.islast and timeframe.isintraday
                     prevG := gs
                     prevX := x
                 if not na(flip)
-                    f_push(L, flip * ratio, "Gamma flip (" + str.tostring(flip, "0.00") + ")", c_opt, 6)
+                    f_push(L, flip * ratio, "Gamma flip (" + str.tostring(flip, "0.00") + ")", c_optl, 6)
             if sh_em and not na(straddle)
-                f_push(L, (S + straddle) * ratio, "Expected move + (" + str.tostring(straddle, "0.00") + ")", c_opt, 4)
-                f_push(L, (S - straddle) * ratio, "Expected move − (" + str.tostring(straddle, "0.00") + ")", c_opt, 4)
+                f_push(L, (S + straddle) * ratio, "Expected move + (" + str.tostring(straddle, "0.00") + ")", c_optl, 4)
+                f_push(L, (S - straddle) * ratio, "Expected move − (" + str.tostring(straddle, "0.00") + ")", c_optl, 4)
         if stale
             optNote := optNote + " · a newer session has closed: reload the chart for its levels"
 
@@ -580,8 +578,11 @@ if barstate.islast and timeframe.isintraday
     for m in M
         line.new(x0, m.px, x1, m.px, color = m.col, width = m.pri >= 6 ? 2 : 1,
              style = m.pri >= 5 ? line.style_solid : line.style_dashed)
-        label.new(x1, m.px, m.name + "  " + f_fmt(m.px), style = label.style_label_left, color = color.new(m.col, 85),
-             textcolor = m.col, size = f_lsize())
+        // style_none centres the text on its point: pad the left with as many spaces as the text is long so it
+        // starts just right of the line's end
+        txt = m.name + "  " + f_fmt(m.px)
+        label.new(x1, m.px, str.repeat(" ", str.length(txt) + 1) + txt, style = label.style_none, textcolor = m.col,
+             size = f_lsize(), text_font_family = font.family_monospace)
 
     // ---- drawn profiles: the last N completed days and today, each on its own bars ----
     // width scale: the bar count of a full day (the prior day's, so today's profile keeps the same scale as it builds)
@@ -607,8 +608,8 @@ if barstate.islast and timeframe.isintraday
                 dn.unshift(m)
         nUp = math.min(up.size(), tab_rows)
         nDn = math.min(dn.size(), tab_rows)
-        table.cell(tbl, 0, 0, "CEILINGS", text_color = c_call, text_size = tsz, text_halign = text.align_left)
-        table.cell(tbl, 3, 0, "FLOORS", text_color = c_put, text_size = tsz, text_halign = text.align_left)
+        table.cell(tbl, 0, 0, "CEILINGS", text_color = c_up, text_size = tsz, text_halign = text.align_left)
+        table.cell(tbl, 3, 0, "FLOORS", text_color = c_dn, text_size = tsz, text_halign = text.align_left)
         table.merge_cells(tbl, 0, 0, 2, 0)
         table.merge_cells(tbl, 3, 0, 5, 0)
         for r = 0 to tab_rows - 1
@@ -616,20 +617,20 @@ if barstate.islast and timeframe.isintraday
                 m = up.get(nUp - 1 - r)
                 near = r == nUp - 1
                 table.cell(tbl, 0, r + 1, m.name, text_color = near ? c_txt : c_dim, text_size = tsz, text_halign = text.align_left,
-                     bgcolor = near ? color.new(c_call, 80) : na)
+                     bgcolor = near ? color.new(c_up, 80) : na)
                 table.cell(tbl, 1, r + 1, f_fmt(m.px), text_color = m.col, text_size = tsz, text_font_family = font.family_monospace,
-                     bgcolor = near ? color.new(c_call, 80) : na)
+                     bgcolor = near ? color.new(c_up, 80) : na)
                 table.cell(tbl, 2, r + 1, "+" + str.tostring(m.px - close, "0.00"), text_color = c_dim, text_size = tsz,
-                     text_font_family = font.family_monospace, bgcolor = near ? color.new(c_call, 80) : na)
+                     text_font_family = font.family_monospace, bgcolor = near ? color.new(c_up, 80) : na)
             if r < nDn
                 m = dn.get(r)
                 near = r == 0
                 table.cell(tbl, 3, r + 1, f_fmt(m.px), text_color = m.col, text_size = tsz, text_font_family = font.family_monospace,
-                     bgcolor = near ? color.new(c_put, 80) : na)
+                     bgcolor = near ? color.new(c_dn, 80) : na)
                 table.cell(tbl, 4, r + 1, m.name, text_color = near ? c_txt : c_dim, text_size = tsz, text_halign = text.align_left,
-                     bgcolor = near ? color.new(c_put, 80) : na)
+                     bgcolor = near ? color.new(c_dn, 80) : na)
                 table.cell(tbl, 5, r + 1, "−" + str.tostring(close - m.px, "0.00"), text_color = c_dim, text_size = tsz,
-                     text_font_family = font.family_monospace, bgcolor = near ? color.new(c_put, 80) : na)
+                     text_font_family = font.family_monospace, bgcolor = near ? color.new(c_dn, 80) : na)
         // now: price against the prior day's value area and POC
         string where = ""
         if not na(pday)
@@ -637,5 +638,5 @@ if barstate.islast and timeframe.isintraday
                  (close > pday.poc ? ", above PD POC " : ", below PD POC ") + f_fmt(pday.poc)
         table.cell(tbl, 0, tab_rows + 1, "NOW " + f_fmt(close) + "  " + where, text_color = c_txt, text_size = tsz, text_halign = text.align_left)
         table.merge_cells(tbl, 0, tab_rows + 1, 5, tab_rows + 1)
-        table.cell(tbl, 0, tab_rows + 2, optNote, text_color = sh_opt and stale ? c_call : c_dim, text_size = size.tiny, text_halign = text.align_left)
+        table.cell(tbl, 0, tab_rows + 2, optNote, text_color = sh_opt and stale ? c_up : c_dim, text_size = size.tiny, text_halign = text.align_left)
         table.merge_cells(tbl, 0, tab_rows + 2, 5, tab_rows + 2)
