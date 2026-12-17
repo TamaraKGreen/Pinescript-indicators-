@@ -62,7 +62,8 @@ sh_em     = input.bool(true, "Expected move (ATM straddle)", group = g_O)
 var g_D = "========= Lines, labels and table =========="
 max_pct   = input.float(5.0, "Only levels within this % of price", minval = 0.2, step = 0.1, group = g_D)
 merge_pts = input.float(0, "Merge levels closer than (points; 0 = auto: 4 bins)", minval = 0, step = 0.25, group = g_D)
-line_back = input.int(150, "Lines start N bars back", minval = 10, maxval = 2000, group = g_D)
+line_from = input.string("Globex open (18:00)", "Lines start at", options = ["Globex open (18:00)", "N bars back"], group = g_D)
+line_back = input.int(150, "N bars back (if chosen above)", minval = 10, maxval = 2000, group = g_D)
 line_fwd  = input.int(20, "Lines extend N bars right", minval = 0, maxval = 200, group = g_D)
 lbl_size  = input.string("Small", "Label size", options = ["Tiny", "Small", "Normal"], group = g_D)
 sh_tab    = input.bool(true, "Show ceilings / floors table", group = g_D)
@@ -518,8 +519,10 @@ if barstate.islast and timeframe.isintraday
 
     // ---- lines and labels ----
     x1 = bar_index + line_fwd
+    // start of the current futures day (the 18:00 New York Globex open)
+    x0 = line_from == "N bars back" or na(today) ? bar_index - line_back : today.b0
     for m in M
-        line.new(bar_index - line_back, m.px, x1, m.px, color = m.col, width = m.pri >= 6 ? 2 : 1,
+        line.new(x0, m.px, x1, m.px, color = m.col, width = m.pri >= 6 ? 2 : 1,
              style = m.pri >= 5 ? line.style_solid : line.style_dashed)
         label.new(x1, m.px, m.name + "  " + f_fmt(m.px), style = label.style_label_left, color = color.new(m.col, 85),
              textcolor = m.col, size = f_lsize())
