@@ -2,7 +2,7 @@
 // © notprofessorgreen
 
 //@version=6
-indicator("Key Levels: Daily Profile + Options", shorttitle = "Key Levels", overlay = true, max_lines_count = 500,
+indicator("Ceilings & Floors: Volume Profile + Options Levels", shorttitle = "Ceilings & Floors", overlay = true, max_lines_count = 500,
      max_labels_count = 500, max_boxes_count = 500, max_bars_back = 5000)
 
 // One screen of reference levels for NQ / ES / GC futures (works on the ETFs and indexes too):
@@ -277,8 +277,9 @@ f_money(float x) =>
     a >= 1e9 ? "$" + str.tostring(a / 1e9, "0.0") + "B" : a >= 1e6 ? "$" + str.tostring(a / 1e6, "0") + "M" : "$" + str.tostring(a / 1e3, "0") + "K"
 
 // the underlying's last completed session: [close, session open time]. Before 16:15 New York on a trading day that is
-// the previous session; after it (and at weekends) the latest one.
-[uC0, uC1, uT0, uT1] = request.security(undSymbol, "D", [close, close[1], time, time[1]], lookahead = barmerge.lookahead_on, ignore_invalid_symbol = true)
+// the previous session; after it (and at weekends) the latest one. No lookahead: the sessions are picked by date, and
+// a session still trading is never used.
+[uC0, uC1, uT0, uT1] = request.security(undSymbol, "D", [close, close[1], time, time[1]], ignore_invalid_symbol = true)
 [undPx, uT] = request.security(undSymbol, timeframe.period, [close, time], ignore_invalid_symbol = true)
 
 nyMin = hour(timenow, "America/New_York") * 60 + minute(timenow, "America/New_York")
@@ -303,7 +304,7 @@ stale = not na(aT) and not na(liveT) and math.abs(liveT - aT) > 12 * 3600000
 // contract [price, volume over N sessions] as of the snapshot session
 f_opt(string sym) =>
     [c0, c1, v0, v1, t0, t1] = request.security(sym, "D", [close, close[1], math.sum(volume, oi_len), math.sum(volume, oi_len)[1], time, time[1]],
-         lookahead = barmerge.lookahead_on, ignore_invalid_symbol = true)
+         ignore_invalid_symbol = true)
     // whichever of the contract's last two daily bars is the snapshot session
     m0 = not na(t0) and math.abs(t0 - snapT) < 12 * 3600000
     m1 = not na(t1) and math.abs(t1 - snapT) < 12 * 3600000
