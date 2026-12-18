@@ -104,7 +104,7 @@ For where each one's numbers come from, and which have since been corrected by t
 | [`Daily High Low probability zones.txt`](<Levels, pivots and VWAP/Daily High Low probability zones.txt>) | Daily Segment Probabilities | v5 |
 | [`Daily close stats.txt`](<Levels, pivots and VWAP/Daily close stats.txt>) | Daily close statistics | v5 |
 | [`Expected Volatility (original).txt`](<Levels, pivots and VWAP/Expected Volatility (original).txt>) | Expected Volatility (Log-Transformed) | v5 |
-| [`Key Levels - Daily Profile and Options.txt`](<Levels, pivots and VWAP/Key Levels - Daily Profile and Options.txt>) | Key Levels: Daily Profile + Options | v6 |
+| [`Ceilings and Floors - Volume Profile and Options Levels.txt`](<Levels, pivots and VWAP/Ceilings and Floors - Volume Profile and Options Levels.txt>) | Ceilings & Floors: Volume Profile + Options Levels ([publishing guide](<Levels, pivots and VWAP/Ceilings and Floors - publishing guide.md>)) | v6 |
 | [`MTF OHLC Lines with Breakout & Retracement Labels.txt`](<Levels, pivots and VWAP/MTF OHLC Lines with Breakout & Retracement Labels.txt>) | MTF OHLC Lines with Breakout, Retracement & Fibs | v6 |
 | [`MTF OHLC retracement stats.txt`](<Levels, pivots and VWAP/MTF OHLC retracement stats.txt>) | MTF OHLC stats | v5 |
 | [`Statistical VWAP study Session and RTH VWAP.txt`](<Levels, pivots and VWAP/Statistical VWAP study Session and RTH VWAP.txt>) | Session & RTH VWAP | v5 |
