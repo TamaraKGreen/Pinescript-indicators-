@@ -4,7 +4,7 @@ TradingView indicators for NQ / ES / GC, most with statistics tables built from 
 [`nq-futures-stats-research`](https://github.com/TamaraKGreen/nq-futures-stats-research). Paste a `.txt` file into the
 Pine Editor. The volatility indicators have publishing guides in `Volatility and options/TradingView guides/`.
 
-**93 indicators in 8 folders.** Each table lists the file, the title it shows in TradingView, and its Pine version.
+**94 indicators in 8 folders.** Each table lists the file, the title it shows in TradingView, and its Pine version.
 For where each one's numbers come from, and which have since been corrected by the research, see
 [`STATUS.md`](https://github.com/TamaraKGreen/nq-futures-stats-research/blob/main/STATUS.md) in the research repo.
 
@@ -123,7 +123,7 @@ For where each one's numbers come from, and which have since been corrected by t
 | [`Pivot Order Blocks.txt`](<ICT and market structure/Pivot Order Blocks.txt>) | Pivot Order Blocks - Lines | v6 |
 | [`Sweep, CISD, MTF FVG & Key Levels.txt`](<ICT and market structure/Sweep, CISD, MTF FVG & Key Levels.txt>) | Sweep · CISD · FVG · Key Levels | v6 |
 
-## Systems, oscillators and regime (13)
+## Systems, oscillators and regime (14)
 
 | File | Title in TradingView | Pine |
 |---|---|---|
@@ -137,6 +137,7 @@ For where each one's numbers come from, and which have since been corrected by t
 | [`Leptokurtic Directional Bias.txt`](<Systems, oscillators and regime/Leptokurtic Directional Bias.txt>) | Leptokurtic Directional Bias | v5 |
 | [`MTF Bollinger Bands Trend Stop.txt`](<Systems, oscillators and regime/MTF Bollinger Bands Trend Stop.txt>) | MTF Bollinger Bands Trend Stop | v5 |
 | [`MTF HTF market analysis toolkit.txt`](<Systems, oscillators and regime/MTF HTF market analysis toolkit.txt>) | MTF market analysis toolkit | v6 |
+| [`ML Lorentzian Classification Extended.txt`](<Systems, oscillators and regime/ML Lorentzian Classification Extended.txt>) | Machine Learning: Lorentzian Classification Extended | v6 |
 | [`Oscillator Suite.txt`](<Systems, oscillators and regime/Oscillator Suite.txt>) | Oscillator Suite | v5 |
 | [`Reversal Breakout System Outside Inside Bar with Stats.txt`](<Systems, oscillators and regime/Reversal Breakout System Outside Inside Bar with Stats.txt>) | Reversal Breakout System | v6 |
 | [`TTM Squeeze Divergence.txt`](<Systems, oscillators and regime/TTM Squeeze Divergence.txt>) | TTM Squeeze divergence | v6 |

@@ -1,0 +1,1271 @@
+// This source code is subject to the terms of the Mozilla Public License 2.0 at https://mozilla.org/MPL/2.0/
+//
+// Base algorithm (Lorentzian distance ANN, kernel regression plumbing, filters) derives from
+// "Machine Learning: Lorentzian Classification" v2.0 by jdehorty, published under MPL-2.0.
+//
+// Extended functionality (15-slot feature engine, custom sources, envelope ribbon, tiered mean
+// reversion, first-pullback detection, daily kernel filter, calibration panel) is an original
+// implementation written from public documentation at ai-edge.io and the public TradingView
+// listing of the Premium build. It is NOT derived from, and does not reproduce, any
+// closed-source build.
+//
+// Input groups, names, order and defaults follow the published v3.0 settings panels.
+// Items marked [UNVERIFIED] are my own construction where no public spec exists.
+
+//@version=6
+indicator(title="Machine Learning: Lorentzian Classification Extended", shorttitle="LC Extended", overlay=true, precision=4, max_labels_count=500)
+
+import jdehorty/MLExtensions/2 as ml
+import jdehorty/KernelFunctions/2 as kernels
+
+// ======================
+// ==== Custom Types ====
+// ======================
+
+// Pine cannot nest collections (no array<array<float>>), but an array of UDTs that each hold
+// an array<float> is legal, and that is what gives us dynamic feature dimensionality.
+type FeatureArray
+    array<float> v
+
+// ======================
+// ==== Constants  ======
+// ======================
+
+int FEATURE_SLOTS   = 15
+int CUSTOM_SOURCES  = 10
+int DOWNSAMPLE_STRIDE = 4     // No factor input exists in the published panel; stride is fixed.
+int NORM_LOOKBACK   = 100     // Rolling window for custom-source normalization.
+int HOLD_PERIOD     = 4       // Training label horizon; hardcoded in the original model.
+
+string G_GEN   = "🔧 General Settings"
+string G_DISP  = "🖥️ Display Settings"
+string G_COL   = "🎨 Colors"
+string G_CUST  = "🎛️ Define Custom Sources (Optional)"
+string G_FEAT  = "🧠 Feature Engineering"
+string G_FILT  = "🧮 Filters Settings"
+string G_KERN  = "🌀 Kernel Settings"
+string G_ENV   = "✉️ Envelope Settings"
+string G_PB    = "📈 First Pullback Detection"
+string G_TABLE = "📋 Calibration Panel"
+string G_SESS  = "🕐 Session Breakdown"
+string G_RISK  = "🛡️ Risk, Stops & Sizing"
+string G_PROP  = "🏦 Prop Account Limits"
+
+// ================================
+// ==== 🔧 General Settings =======
+// ================================
+// Panel order and defaults per published docs.
+
+bool  reduceWarping   = input.bool(false, "Reduce Price-Time Warping", group=G_GEN, tooltip="Minimizes distortions in the price-time relationship during pattern matching. When enabled the log-warp is removed from the distance metric, making it behave more like ordinary Manhattan distance. Enable for high-volatility markets; disable for range-bound markets.")
+float srcInput        = input.source(close, "Source", group=G_GEN, tooltip="Which price point of each bar feeds the calculations. Stick with close unless you have a specific reason to change it.")
+int   neighborsCount  = input.int(8, "Neighbors Count", minval=1, maxval=100, step=1, group=G_GEN, tooltip="The 'k' in k-NN. Higher values create more stable but slower signals; lower values increase sensitivity but may add noise.")
+int   maxBarsBack     = input.int(2000, "Max Bars Back", minval=100, group=G_GEN, tooltip="Size of the neighbor search window, in bars. Use at least 1000 for reliable signals.")
+bool  showExits       = input.bool(true, "Show Default Exits", group=G_GEN, tooltip="Displays the built-in exit signals.")
+bool  useDynamicExits = input.bool(false, "Use Dynamic Exits", group=G_GEN, tooltip="Calculates exit points dynamically from kernel regression logic rather than a fixed 4-bar hold. Ignored while the EMA/SMA filters or kernel smoothing are on.")
+float resetFactor     = input.float(0.75, "Reset Factor", minval=0.1, maxval=0.99, step=0.05, group=G_GEN, tooltip="Where in the sorted distance array the running threshold resets once the neighbor list is full. Lower values create more selective neighbor choices; higher values are more lenient.")
+bool  useDownsampling = input.bool(false, "Use Downsampling", group=G_GEN, tooltip="Skips candidate bars on a fixed chronological stride, guaranteeing minimum spacing between neighbors. Improves performance on large datasets; consider disabling for precise entry/exit timing.")
+bool  showTradeStats  = input.bool(true, "Show Trade Stats", group=G_GEN, tooltip="Displays the real-time calibration panel. For calibration only, NOT a substitute for proper backtesting.")
+bool  useWorstCase    = input.bool(false, "Use Worst Case Estimates", group=G_GEN, tooltip="Books ML exits at the close instead of the favourable intrabar extreme. Conservative, and immune to intrabar repainting.")
+bool  useRemoteFractals = input.bool(true, "Include Full History (Use Remote Fractals)", group=G_GEN, tooltip="On: searches the OLDEST Max Bars Back bars on the chart, which is what the original open-source model does, so neighbours come from other market regimes. Off: searches the most recent Max Bars Back bars, so neighbours reflect current conditions.")
+
+// ================================
+// ==== 🖥️ Display Settings ======
+// ================================
+
+bool  showEnvelope       = input.bool(true, "Show Envelope", group=G_DISP, tooltip="Visualizes the kernel regression envelope bands, giving context for volatility and potential mean reversion points.")
+bool  showMeanReversion  = input.bool(true, "Show Mean Reversion", group=G_DISP, tooltip="Displays the tiered mean reversion markers. Alerts, stats and the backtest stream run whether or not the markers are shown.")
+bool  showBarColors      = input.bool(true, "Show Bar Colors", group=G_DISP, tooltip="Colors each bar by the model's prediction.")
+bool  useGradient        = input.bool(true, "Use Confidence Gradient", group=G_DISP, tooltip="Bar and label intensity scale with the vote score, so a unanimous ±k bar is solid and a ±1 bar is faint. Off paints every bar at full strength.")
+bool  showBarPredictions = input.bool(true, "Show Bar Predictions", group=G_DISP, tooltip="Displays the raw prediction score as a numeric label on each bar.")
+bool  labelEntries       = input.bool(true, "Label Entries LONG/SHORT", group=G_DISP, tooltip="Writes the word LONG or SHORT into the entry marker. Removes any ambiguity between entry arrows and the pullback, reversion and exit markers, which are all smaller and unlabeled.")
+bool  alignSignals       = input.bool(false, "Align Signal with Current Bar", group=G_DISP, tooltip="If enabled, pullback/reversion markers plot on the bar that produced them. If disabled, they plot one bar forward, on the bar you could actually act on. Keep disabled for accurate historical analysis.")
+bool  useAtrOffset       = input.bool(true, "Use ATR Offset", group=G_DISP, tooltip="Positions prediction labels using ATR so they stay legible regardless of volatility.")
+float barPredOffset      = input.float(0, "Bar Prediction Offset", minval=0, group=G_DISP, tooltip="Manual offset for prediction labels, as a percentage from the bar high or low. Used when ATR offset is disabled.")
+
+// ================================
+// ==== 🎨 Colors =================
+// ================================
+// Defaults are a colorblind-safe pair (Tol blue against neutral grey) that holds contrast on
+// dark charts. Every other colour in the script is derived from these three.
+
+color C_BULL    = input.color(#0077BB, "Bullish", group=G_COL, inline="c1")
+color C_BEAR    = input.color(#8E95A3, "Bearish", group=G_COL, inline="c1")
+color C_NEUTRAL = input.color(#5A5E68, "Neutral", group=G_COL, inline="c1", tooltip="Neutral is kept darker than Bearish so a zero vote stays distinguishable from a bearish one.")
+
+// ========================================
+// ==== 📋 Calibration Panel Styling ======
+// ========================================
+
+string tblPosIn  = input.string("Top Right", "Position", options=["Top Left","Top Center","Top Right","Middle Left","Middle Right","Bottom Left","Bottom Center","Bottom Right"], group=G_TABLE)
+string tblSizeIn = input.string("Small", "Text Size", options=["Tiny","Small","Normal","Large","Huge"], group=G_TABLE)
+bool   tblMono   = input.bool(true, "Monospace Text", group=G_TABLE, tooltip="Uses a fixed-width font so numeric columns align vertically.")
+color  tblHeadBg = input.color(#3A3E47, "Header", group=G_TABLE, inline="head")
+color  tblHeadTx = input.color(#FFFFFF, "", group=G_TABLE, inline="head")
+color  tblCellBg = input.color(#FFFFFF, "Cells", group=G_TABLE, inline="cell")
+color  tblCellTx = input.color(#000000, "", group=G_TABLE, inline="cell")
+
+// Map the string inputs onto Pine's position and size constants.
+simple string TBL_POS = switch tblPosIn
+    "Top Left"      => position.top_left
+    "Top Center"    => position.top_center
+    "Top Right"     => position.top_right
+    "Middle Left"   => position.middle_left
+    "Middle Right"  => position.middle_right
+    "Bottom Left"   => position.bottom_left
+    "Bottom Center" => position.bottom_center
+    "Bottom Right"  => position.bottom_right
+    => position.top_right
+
+simple string TBL_SIZE = switch tblSizeIn
+    "Tiny"   => size.tiny
+    "Small"  => size.small
+    "Normal" => size.normal
+    "Large"  => size.large
+    "Huge"   => size.huge
+    => size.small
+
+simple string TBL_FONT = tblMono ? font.family_monospace : font.family_default
+
+// ========================================
+// ==== 🎛️ Define Custom Sources =========
+// ========================================
+// Ten optional external series. Load the external indicator on your chart first so its
+// outputs appear in these dropdowns. Normalize defaults to false per the published panel.
+
+float cs1_src  = input.source(close, "Custom Source 1",  group=G_CUST, inline="cs1")
+bool  cs1_n    = input.bool(false, "Normalize", group=G_CUST, inline="cs1")
+float cs2_src  = input.source(close, "Custom Source 2",  group=G_CUST, inline="cs2")
+bool  cs2_n    = input.bool(false, "Normalize", group=G_CUST, inline="cs2")
+float cs3_src  = input.source(close, "Custom Source 3",  group=G_CUST, inline="cs3")
+bool  cs3_n    = input.bool(false, "Normalize", group=G_CUST, inline="cs3")
+float cs4_src  = input.source(close, "Custom Source 4",  group=G_CUST, inline="cs4")
+bool  cs4_n    = input.bool(false, "Normalize", group=G_CUST, inline="cs4")
+float cs5_src  = input.source(close, "Custom Source 5",  group=G_CUST, inline="cs5")
+bool  cs5_n    = input.bool(false, "Normalize", group=G_CUST, inline="cs5")
+float cs6_src  = input.source(close, "Custom Source 6",  group=G_CUST, inline="cs6")
+bool  cs6_n    = input.bool(false, "Normalize", group=G_CUST, inline="cs6")
+float cs7_src  = input.source(close, "Custom Source 7",  group=G_CUST, inline="cs7")
+bool  cs7_n    = input.bool(false, "Normalize", group=G_CUST, inline="cs7")
+float cs8_src  = input.source(close, "Custom Source 8",  group=G_CUST, inline="cs8")
+bool  cs8_n    = input.bool(false, "Normalize", group=G_CUST, inline="cs8")
+float cs9_src  = input.source(close, "Custom Source 9",  group=G_CUST, inline="cs9")
+bool  cs9_n    = input.bool(false, "Normalize", group=G_CUST, inline="cs9")
+float cs10_src = input.source(close, "Custom Source 10", group=G_CUST, inline="cs10")
+bool  cs10_n   = input.bool(false, "Normalize", group=G_CUST, inline="cs10")
+
+// ========================================
+// ==== 🧠 Feature Engineering ============
+// ========================================
+// Fifteen uniform slots. Each slot can be any built-in indicator OR any custom source.
+// Parameters A and B are inactive when a slot is set to a custom source.
+
+bool   f1_on  = input.bool(true,  "Enable", group=G_FEAT, inline="f1")
+string f1_t   = input.string("RSI", "Feature 1", options=["RSI","WT","CCI","ADX","Custom 1","Custom 2","Custom 3","Custom 4","Custom 5","Custom 6","Custom 7","Custom 8","Custom 9","Custom 10"], group=G_FEAT, inline="f1")
+int    f1_a   = input.int(14, "A", group=G_FEAT, inline="f1")
+int    f1_b   = input.int(1,  "B", group=G_FEAT, inline="f1")
+
+bool   f2_on  = input.bool(true,  "Enable", group=G_FEAT, inline="f2")
+string f2_t   = input.string("WT", "Feature 2", options=["RSI","WT","CCI","ADX","Custom 1","Custom 2","Custom 3","Custom 4","Custom 5","Custom 6","Custom 7","Custom 8","Custom 9","Custom 10"], group=G_FEAT, inline="f2")
+int    f2_a   = input.int(10, "A", group=G_FEAT, inline="f2")
+int    f2_b   = input.int(11, "B", group=G_FEAT, inline="f2")
+
+bool   f3_on  = input.bool(true,  "Enable", group=G_FEAT, inline="f3")
+string f3_t   = input.string("CCI", "Feature 3", options=["RSI","WT","CCI","ADX","Custom 1","Custom 2","Custom 3","Custom 4","Custom 5","Custom 6","Custom 7","Custom 8","Custom 9","Custom 10"], group=G_FEAT, inline="f3")
+int    f3_a   = input.int(20, "A", group=G_FEAT, inline="f3")
+int    f3_b   = input.int(1,  "B", group=G_FEAT, inline="f3")
+
+bool   f4_on  = input.bool(true,  "Enable", group=G_FEAT, inline="f4")
+string f4_t   = input.string("ADX", "Feature 4", options=["RSI","WT","CCI","ADX","Custom 1","Custom 2","Custom 3","Custom 4","Custom 5","Custom 6","Custom 7","Custom 8","Custom 9","Custom 10"], group=G_FEAT, inline="f4")
+int    f4_a   = input.int(20, "A", group=G_FEAT, inline="f4")
+int    f4_b   = input.int(2,  "B", group=G_FEAT, inline="f4")
+
+bool   f5_on  = input.bool(true,  "Enable", group=G_FEAT, inline="f5")
+string f5_t   = input.string("RSI", "Feature 5", options=["RSI","WT","CCI","ADX","Custom 1","Custom 2","Custom 3","Custom 4","Custom 5","Custom 6","Custom 7","Custom 8","Custom 9","Custom 10"], group=G_FEAT, inline="f5")
+int    f5_a   = input.int(9,  "A", group=G_FEAT, inline="f5")
+int    f5_b   = input.int(1,  "B", group=G_FEAT, inline="f5")
+
+bool   f6_on  = input.bool(false, "Enable", group=G_FEAT, inline="f6")
+string f6_t   = input.string("Custom 1", "Feature 6", options=["RSI","WT","CCI","ADX","Custom 1","Custom 2","Custom 3","Custom 4","Custom 5","Custom 6","Custom 7","Custom 8","Custom 9","Custom 10"], group=G_FEAT, inline="f6")
+int    f6_a   = input.int(14, "A", group=G_FEAT, inline="f6")
+int    f6_b   = input.int(1,  "B", group=G_FEAT, inline="f6")
+
+bool   f7_on  = input.bool(false, "Enable", group=G_FEAT, inline="f7")
+string f7_t   = input.string("Custom 2", "Feature 7", options=["RSI","WT","CCI","ADX","Custom 1","Custom 2","Custom 3","Custom 4","Custom 5","Custom 6","Custom 7","Custom 8","Custom 9","Custom 10"], group=G_FEAT, inline="f7")
+int    f7_a   = input.int(14, "A", group=G_FEAT, inline="f7")
+int    f7_b   = input.int(1,  "B", group=G_FEAT, inline="f7")
+
+bool   f8_on  = input.bool(false, "Enable", group=G_FEAT, inline="f8")
+string f8_t   = input.string("Custom 3", "Feature 8", options=["RSI","WT","CCI","ADX","Custom 1","Custom 2","Custom 3","Custom 4","Custom 5","Custom 6","Custom 7","Custom 8","Custom 9","Custom 10"], group=G_FEAT, inline="f8")
+int    f8_a   = input.int(14, "A", group=G_FEAT, inline="f8")
+int    f8_b   = input.int(1,  "B", group=G_FEAT, inline="f8")
+
+bool   f9_on  = input.bool(false, "Enable", group=G_FEAT, inline="f9")
+string f9_t   = input.string("Custom 4", "Feature 9", options=["RSI","WT","CCI","ADX","Custom 1","Custom 2","Custom 3","Custom 4","Custom 5","Custom 6","Custom 7","Custom 8","Custom 9","Custom 10"], group=G_FEAT, inline="f9")
+int    f9_a   = input.int(14, "A", group=G_FEAT, inline="f9")
+int    f9_b   = input.int(1,  "B", group=G_FEAT, inline="f9")
+
+bool   f10_on = input.bool(false, "Enable", group=G_FEAT, inline="f10")
+string f10_t  = input.string("Custom 5", "Feature 10", options=["RSI","WT","CCI","ADX","Custom 1","Custom 2","Custom 3","Custom 4","Custom 5","Custom 6","Custom 7","Custom 8","Custom 9","Custom 10"], group=G_FEAT, inline="f10")
+int    f10_a  = input.int(14, "A", group=G_FEAT, inline="f10")
+int    f10_b  = input.int(1,  "B", group=G_FEAT, inline="f10")
+
+bool   f11_on = input.bool(false, "Enable", group=G_FEAT, inline="f11")
+string f11_t  = input.string("Custom 6", "Feature 11", options=["RSI","WT","CCI","ADX","Custom 1","Custom 2","Custom 3","Custom 4","Custom 5","Custom 6","Custom 7","Custom 8","Custom 9","Custom 10"], group=G_FEAT, inline="f11")
+int    f11_a  = input.int(14, "A", group=G_FEAT, inline="f11")
+int    f11_b  = input.int(1,  "B", group=G_FEAT, inline="f11")
+
+bool   f12_on = input.bool(false, "Enable", group=G_FEAT, inline="f12")
+string f12_t  = input.string("Custom 7", "Feature 12", options=["RSI","WT","CCI","ADX","Custom 1","Custom 2","Custom 3","Custom 4","Custom 5","Custom 6","Custom 7","Custom 8","Custom 9","Custom 10"], group=G_FEAT, inline="f12")
+int    f12_a  = input.int(14, "A", group=G_FEAT, inline="f12")
+int    f12_b  = input.int(1,  "B", group=G_FEAT, inline="f12")
+
+bool   f13_on = input.bool(false, "Enable", group=G_FEAT, inline="f13")
+string f13_t  = input.string("Custom 8", "Feature 13", options=["RSI","WT","CCI","ADX","Custom 1","Custom 2","Custom 3","Custom 4","Custom 5","Custom 6","Custom 7","Custom 8","Custom 9","Custom 10"], group=G_FEAT, inline="f13")
+int    f13_a  = input.int(14, "A", group=G_FEAT, inline="f13")
+int    f13_b  = input.int(1,  "B", group=G_FEAT, inline="f13")
+
+bool   f14_on = input.bool(false, "Enable", group=G_FEAT, inline="f14")
+string f14_t  = input.string("Custom 9", "Feature 14", options=["RSI","WT","CCI","ADX","Custom 1","Custom 2","Custom 3","Custom 4","Custom 5","Custom 6","Custom 7","Custom 8","Custom 9","Custom 10"], group=G_FEAT, inline="f14")
+int    f14_a  = input.int(14, "A", group=G_FEAT, inline="f14")
+int    f14_b  = input.int(1,  "B", group=G_FEAT, inline="f14")
+
+bool   f15_on = input.bool(false, "Enable", group=G_FEAT, inline="f15")
+string f15_t  = input.string("Custom 10", "Feature 15", options=["RSI","WT","CCI","ADX","Custom 1","Custom 2","Custom 3","Custom 4","Custom 5","Custom 6","Custom 7","Custom 8","Custom 9","Custom 10"], group=G_FEAT, inline="f15")
+int    f15_a  = input.int(14, "A", group=G_FEAT, inline="f15")
+int    f15_b  = input.int(1,  "B", group=G_FEAT, inline="f15")
+
+// ================================
+// ==== 🧮 Filters Settings =======
+// ================================
+
+bool  useEmaFilter        = input.bool(false, "Use EMA Filter", group=G_FILT, inline="ema")
+int   emaPeriod           = input.int(200, "EMA Period", minval=1, group=G_FILT, inline="ema")
+bool  useSmaFilter        = input.bool(false, "Use SMA Filter", group=G_FILT, inline="sma")
+int   smaPeriod           = input.int(200, "SMA Period", minval=1, group=G_FILT, inline="sma")
+bool  useVolatilityFilter = input.bool(true, "Use Volatility Filter", group=G_FILT, tooltip="Avoids trading in low-volatility conditions that produce choppy signals.")
+bool  useRegimeFilter     = input.bool(true, "Use Regime Filter", group=G_FILT, inline="regime")
+float regimeThreshold     = input.float(-0.1, "Threshold", minval=-10, maxval=10, step=0.1, group=G_FILT, inline="regime", tooltip="Distinguishes trending from ranging environments. Recommended range -0.5 to 0.5.")
+bool  useAdxFilter        = input.bool(false, "Use ADX Filter", group=G_FILT, inline="adx")
+int   adxThreshold        = input.int(20, "Threshold", minval=0, maxval=100, step=1, group=G_FILT, inline="adx", tooltip="Minimum trend strength before entries are allowed. Consider 20-25 for standard trend detection.")
+bool  useDailyKernel      = input.bool(false, "Filter Buy/Sell with Daily Kernel", group=G_FILT, tooltip="Only allows longs while the daily kernel is rising and shorts while it is falling. Uses the main Kernel Settings evaluated on daily candles. Automatically deactivates on daily and higher timeframes.")
+bool  useDailyKernelPB    = input.bool(false, "Filter Pullbacks with Daily Kernel", group=G_FILT, tooltip="Applies the same daily kernel direction test to first-pullback signals.")
+bool  useCurrentDaily     = input.bool(false, "Use Current Daily Bar", group=G_FILT, tooltip="Off (default): reads the last COMPLETED daily candle, so the filter never changes during the day and never repaints. On: reads the developing daily candle, which reacts sooner but can flip intraday and repaint history.")
+
+// ================================
+// ==== 🌀 Kernel Settings ========
+// ================================
+
+bool  useKernelFilter    = input.bool(true, "Trade with Kernel", group=G_KERN, tooltip="Toggles kernel-based logic for signals.")
+bool  showKernelEstimate = input.bool(true, "Show Kernel Estimate", group=G_KERN, tooltip="Displays the kernel line on the chart.")
+int   h                  = input.int(8, "Lookback Window", minval=3, group=G_KERN, tooltip="Bars used for the kernel calculation. Recommended 3-50.")
+float r                  = input.float(8.0, "Relative Weighting", step=0.25, group=G_KERN, tooltip="Emphasis on recent versus older data. Recommended 0.25-25.")
+int   x                  = input.int(25, "Regression Level", group=G_KERN, tooltip="Bar index at which regression starts. Recommended 2-25.")
+bool  useKernelSmoothing = input.bool(false, "Enhance Kernel Smoothing", group=G_KERN, tooltip="Crossover-based logic that reduces frequent color flips.")
+int   lag                = input.int(2, "Lag", minval=1, group=G_KERN, tooltip="Delay in crossover detection. Recommended 1-2.")
+
+// ================================
+// ==== ✉️ Envelope Settings ======
+// ================================
+// The published v3.0 settings panel exposes only a Show Envelope toggle, but the TradingView
+// listing documents an Envelope Settings group with ATR Length and Near/Far ATR factors.
+// Exposed here so the ribbon can be matched to a reference chart.
+
+string bandBasis  = input.string("Residual Sigma", "Band Basis", options=["Residual Sigma","Residual Quantile","ATR"], group=G_ENV, tooltip="Residual Sigma builds the bands from the rolling standard deviation of (price − kernel): a statistical measure of how far price normally strays from THIS kernel before reverting. Residual Quantile uses the 68.3rd percentile of absolute residuals instead, which equals one sigma for a normal distribution but is far more robust when returns are fat-tailed — a single spike cannot inflate the bands. ATR reproduces the listing's fixed-range Near/Far ATR Factor behaviour.")
+int   sigmaLen    = input.int(50, "Sigma Length", minval=5, group=G_ENV, inline="sig", tooltip="Lookback for the residual standard deviation.")
+int   sigmaSmooth = input.int(5, "Sigma Smoothing", minval=1, group=G_ENV, inline="sig", tooltip="EMA smoothing applied to the residual sigma so the bands do not jitter bar to bar.")
+int   envAtrLen   = input.int(14, "ATR Length", minval=1, group=G_ENV, tooltip="Used when Band Basis is ATR, and always for the deviation markers.")
+float nearFactor  = input.float(2.0, "Near Factor", minval=0.1, step=0.1, group=G_ENV, inline="env")
+float farFactor   = input.float(3.0, "Far Factor", minval=0.2, step=0.1, group=G_ENV, inline="env", tooltip="Band distances in units of the chosen basis. The near band drives Standard (🔄) signals; the far band drives Strong (⬆️/⬇️) signals. On Residual Sigma these are standard deviations, so 2.0 and 3.0 are natural starting points.")
+
+string revTrigger = input.string("Reclaim", "Trigger Mode", options=["Reclaim","Touch","Close Beyond Band"], group=G_ENV, tooltip="Reclaim fires when price crosses back INSIDE the band after being stretched outside it, which is the actual turn. Touch fires the moment price leaves the band: earlier, but it is firing into a move that is still running. Close Beyond Band waits for a bar to CLOSE outside and signals on the next bar, which is the rule used in the published kernel-reversion backtests.")
+int   revCooldown = input.int(10, "Cooldown Bars", minval=0, group=G_ENV, tooltip="Minimum bars between mean reversion signals. Prevents clusters during a single extended excursion. An excursion whose turn falls inside the cooldown is discarded, not deferred.")
+bool  useTrendGate = input.bool(true, "Suppress Against Strong Trend", group=G_ENV, inline="gate")
+float maxSlope    = input.float(0.5, "Max Slope", minval=0.0, step=0.05, group=G_ENV, inline="gate", tooltip="Blocks counter-trend reversion signals when the kernel is sloping harder than this, measured in band units per bar. Fading a steep trend is the main way mean reversion loses money. Untick the toggle to disable gating entirely.")
+bool  showRevExits = input.bool(true, "Show Reversion Exits", group=G_ENV, tooltip="Marks where a reversion signal reached the kernel midline, which is the natural target for a fade.")
+float revStopMult  = input.float(1.5, "Reversion Stop", minval=0.1, step=0.1, group=G_ENV, inline="rstop", tooltip="Adverse excursion, in band units measured AT ENTRY, at which a fade is counted as a loss. Without this a losing fade never resolves and the win rate is meaningless.")
+int   revMaxBars   = input.int(50, "Max Bars", minval=1, group=G_ENV, inline="rstop", tooltip="Bars after which an unresolved fade is closed at market and booked at whatever it is worth.")
+
+bool  useDevDots  = input.bool(false, "Enable Custom Mean Reversion Alerts", group=G_ENV, inline="dev2")
+float devMult     = input.float(2.5, "ATR Multiple", minval=0.1, step=0.1, group=G_ENV, inline="dev2", tooltip="Prints a Deviation Dot, and fires the Price Far Above/Below Kernel alert, when price first moves this many ATR away from the main kernel line.")
+
+// ==========================================
+// ==== 📈 First Pullback Detection =========
+// ==========================================
+// [UNVERIFIED] No public spec exists for the pullback mechanism beyond "retraces to an optimal
+// entry zone after an impulse move". This model: a leg starts on a kernel rate flip, must extend
+// by an ATR multiple to qualify as an impulse, must retrace into a band of that leg to arm, and
+// fires on resumption beyond the prior bar's extreme. A retrace deeper than Max Retrace
+// disarms the leg until it makes a new extreme.
+
+bool  usePullback  = input.bool(true, "Enable First Pullback Detection", group=G_PB)
+bool  onlyFirstPB  = input.bool(true, "Only First Pullback Per Leg", group=G_PB)
+int   pbAtrLen     = input.int(14, "Impulse ATR Length", minval=1, group=G_PB, inline="imp")
+float impulseMult  = input.float(1.5, "Impulse ATR Multiple", minval=0.1, step=0.1, group=G_PB, inline="imp")
+float minRetr      = input.float(0.236, "Min Retrace", minval=0.0, maxval=0.95, step=0.01, group=G_PB, inline="ret")
+float maxRetr      = input.float(0.786, "Max Retrace", minval=0.05, maxval=1.0, step=0.01, group=G_PB, inline="ret")
+bool  pbRequireML  = input.bool(true, "Require ML Agreement", group=G_PB, tooltip="Only fire pullback signals when the classifier's prediction agrees with the leg direction.")
+
+// ========================================
+// ==== 🛡️ Risk, Stops & Sizing ==========
+// ========================================
+// The base model has no stop of any kind: trades exit on a fixed 4-bar horizon, on a kernel
+// colour change, or on a signal flip. Stats Only measures what a stop WOULD have done without
+// altering a single signal. Live Exit actually closes the position.
+
+string stopMode  = input.string("Stats Only", "Stop Mode", options=["None","Stats Only","Live Exit"], group=G_RISK, tooltip="None disables stops entirely. Stats Only leaves every signal untouched and simply records when a trade would have been stopped, so you can size a real stop from evidence. Live Exit closes the tracked position and plots an exit marker when the stop is hit.")
+string stopBasis = input.string("Band Units", "Stop Basis", options=["Band Units","ATR","Percent"], group=G_RISK, inline="sb", tooltip="Band Units uses the same unit as the envelope, so the stop breathes with volatility. ATR uses the envelope ATR length. Percent is a fixed percentage of entry price.")
+float stopDist   = input.float(2.0, "Distance", minval=0.1, step=0.1, group=G_RISK, inline="sb")
+bool  useStopIntrabar = input.bool(true, "Trigger Stops Intrabar", group=G_RISK, tooltip="When enabled a stop triggers if the bar's high or low reaches it. When disabled only the close counts, which is more conservative about intrabar noise but books worse fills.")
+
+float acctSize   = input.float(10000, "Account Size", minval=1, step=100, group=G_RISK, inline="sz")
+float riskPct    = input.float(1.0, "Risk %", minval=0.01, maxval=100, step=0.1, group=G_RISK, inline="sz", tooltip="Percentage of account risked per trade. Position size is derived as (account x risk%) / (stop distance x point value), so a wider stop gives a smaller position for the same cash risk.")
+
+// Point value converts a price move into currency per contract. Auto reads it from the symbol
+// and is correct wherever TradingView knows the contract spec; the explicit entries are there
+// for continuous or custom symbols where it may not resolve.
+string instrument = input.string("Auto (Symbol)", "Instrument", options=["Auto (Symbol)","NQ","MNQ","ES","MES","GC","MGC","CL","MCL","Custom"], group=G_RISK, inline="inst", tooltip="Dollar value of a one-point price move per contract. NQ 20, MNQ 2, ES 50, MES 5, GC 100, MGC 10, CL 1000, MCL 100. Auto uses the symbol's own point value, which also handles equities and FX.")
+float customPV   = input.float(1.0, "Custom", minval=0.000001, step=1, group=G_RISK, inline="inst")
+
+float pointValue = switch instrument
+    "NQ"     => 20.0
+    "MNQ"    => 2.0
+    "ES"     => 50.0
+    "MES"    => 5.0
+    "GC"     => 100.0
+    "MGC"    => 10.0
+    "CL"     => 1000.0
+    "MCL"    => 100.0
+    "Custom" => customPV
+    => syminfo.pointvalue
+
+// ========================================
+// ==== 🏦 Prop Account Limits ===========
+// ========================================
+// On a funded account the binding constraint is not a percentage of notional, it is the
+// distance to the two hard limits. Size from whichever budget is TIGHTER: today's remaining
+// daily loss allowance, or the remaining distance to the overall drawdown threshold.
+
+bool   usePropMode  = input.bool(false, "Use Prop Account Sizing", group=G_PROP, tooltip="Replaces percent-of-account sizing with limit-based sizing. Risk per trade becomes a fraction of whichever loss budget is currently tighter, and the tracker stops taking trades once a limit is breached.")
+float  dailyLimit   = input.float(500, "Daily Loss Limit", minval=1, step=50, group=G_PROP, tooltip="Maximum loss allowed in a single trading day before the account is breached.")
+float  maxLossLimit = input.float(2000, "Max Loss / Drawdown", minval=1, step=50, group=G_PROP, tooltip="Total drawdown allowance for the account.")
+string ddType       = input.string("Trailing", "Drawdown Type", options=["Trailing","Static"], group=G_PROP, tooltip="Trailing measures the threshold from peak equity, so banked profit raises the floor. Static measures it from the starting balance and never moves.")
+float  propRiskPct  = input.float(25, "Risk % of Remaining", minval=1, maxval=100, step=5, group=G_PROP, tooltip="Fraction of the tighter remaining budget to risk on one trade. 25% means four consecutive full-stop losses would consume that budget.")
+string propDayTf    = input.string("D", "Daily Reset", options=["D","1440"], group=G_PROP, tooltip="Bar resolution used to detect a new trading day for the daily loss reset.")
+
+// ========================================
+// ==== 🕐 Session Breakdown =============
+// ========================================
+
+bool   useSessStats = input.bool(true, "Split Stats by Session", group=G_SESS, tooltip="Attributes every trade to the session it was ENTERED in, and reports win rate and count per session beneath the main stats.")
+string sessTzIn     = input.string("Exchange", "Timezone", options=["Exchange","America/New_York","Europe/London","UTC","Asia/Tokyo"], group=G_SESS, tooltip="Timezone the session times below are expressed in. Exchange uses the chart symbol's own timezone.")
+string s1Name       = input.string("Asia",   "Session 1", group=G_SESS, inline="s1")
+string s1Time       = input.session("2000-0200", "", group=G_SESS, inline="s1")
+string s2Name       = input.string("London", "Session 2", group=G_SESS, inline="s2")
+string s2Time       = input.session("0300-0930", "", group=G_SESS, inline="s2")
+string s3Name       = input.string("New York", "Session 3", group=G_SESS, inline="s3")
+string s3Time       = input.session("0930-1600", "", group=G_SESS, inline="s3")
+
+simple string SESS_TZ = sessTzIn == "Exchange" ? syminfo.timezone : sessTzIn
+
+in_session(simple string sess) =>
+    not na(time(timeframe.period, sess, SESS_TZ))
+
+// Overlapping sessions resolve to the first match, so order the inputs by priority.
+bool inS1 = in_session(s1Time)
+bool inS2 = in_session(s2Time)
+bool inS3 = in_session(s3Time)
+int curSess = inS1 ? 1 : inS2 ? 2 : inS3 ? 3 : 0
+
+// ==========================
+// ==== Helper Functions ====
+// ==========================
+
+// Rolling min-max rescale into 0-1 so a custom source sits on the same scale as the built-in
+// normalized features and contributes equally to the distance sum.
+norm_series(float s, simple int len) =>
+    float lo = ta.lowest(s, len)
+    float hi = ta.highest(s, len)
+    hi - lo > 0 ? (s - lo) / (hi - lo) : 0.5
+
+// Resolved custom sources, declared before the slot resolver so it can reference them.
+// Normalization is computed unconditionally so the rolling windows keep full history.
+float cs1  = cs1_n  ? norm_series(cs1_src,  NORM_LOOKBACK) : cs1_src
+float cs2  = cs2_n  ? norm_series(cs2_src,  NORM_LOOKBACK) : cs2_src
+float cs3  = cs3_n  ? norm_series(cs3_src,  NORM_LOOKBACK) : cs3_src
+float cs4  = cs4_n  ? norm_series(cs4_src,  NORM_LOOKBACK) : cs4_src
+float cs5  = cs5_n  ? norm_series(cs5_src,  NORM_LOOKBACK) : cs5_src
+float cs6  = cs6_n  ? norm_series(cs6_src,  NORM_LOOKBACK) : cs6_src
+float cs7  = cs7_n  ? norm_series(cs7_src,  NORM_LOOKBACK) : cs7_src
+float cs8  = cs8_n  ? norm_series(cs8_src,  NORM_LOOKBACK) : cs8_src
+float cs9  = cs9_n  ? norm_series(cs9_src,  NORM_LOOKBACK) : cs9_src
+float cs10 = cs10_n ? norm_series(cs10_src, NORM_LOOKBACK) : cs10_src
+
+// Any slot can resolve to any built-in indicator or any custom source. The slot type is a
+// simple string, so each call site always takes the same branch and history stays consistent.
+slot_value(simple string t, simple int a, simple int b) =>
+    switch t
+        "RSI"       => ml.n_rsi(close, a, b)
+        "WT"        => ml.n_wt(hlc3, a, b)
+        "CCI"       => ml.n_cci(close, a, b)
+        "ADX"       => ml.n_adx(high, low, close, a)
+        "Custom 1"  => cs1
+        "Custom 2"  => cs2
+        "Custom 3"  => cs3
+        "Custom 4"  => cs4
+        "Custom 5"  => cs5
+        "Custom 6"  => cs6
+        "Custom 7"  => cs7
+        "Custom 8"  => cs8
+        "Custom 9"  => cs9
+        "Custom 10" => cs10
+        => 0.0
+
+// ==============================
+// ==== Feature Engine (15) =====
+// ==============================
+
+var array<float> allSeries  = array.new_float(FEATURE_SLOTS, 0.0)
+array.set(allSeries, 0,  slot_value(f1_t,  f1_a,  f1_b))
+array.set(allSeries, 1,  slot_value(f2_t,  f2_a,  f2_b))
+array.set(allSeries, 2,  slot_value(f3_t,  f3_a,  f3_b))
+array.set(allSeries, 3,  slot_value(f4_t,  f4_a,  f4_b))
+array.set(allSeries, 4,  slot_value(f5_t,  f5_a,  f5_b))
+array.set(allSeries, 5,  slot_value(f6_t,  f6_a,  f6_b))
+array.set(allSeries, 6,  slot_value(f7_t,  f7_a,  f7_b))
+array.set(allSeries, 7,  slot_value(f8_t,  f8_a,  f8_b))
+array.set(allSeries, 8,  slot_value(f9_t,  f9_a,  f9_b))
+array.set(allSeries, 9,  slot_value(f10_t, f10_a, f10_b))
+array.set(allSeries, 10, slot_value(f11_t, f11_a, f11_b))
+array.set(allSeries, 11, slot_value(f12_t, f12_a, f12_b))
+array.set(allSeries, 12, slot_value(f13_t, f13_a, f13_b))
+array.set(allSeries, 13, slot_value(f14_t, f14_a, f14_b))
+array.set(allSeries, 14, slot_value(f15_t, f15_a, f15_b))
+
+var array<bool> allEnabled = array.from(f1_on, f2_on, f3_on, f4_on, f5_on, f6_on, f7_on, f8_on, f9_on, f10_on, f11_on, f12_on, f13_on, f14_on, f15_on)
+
+// Compact contiguous view of only the active slots, built once. The inner distance loop then
+// touches no disabled slots and performs no index indirection, so cost scales with features used.
+var array<int>          activeIdx    = array.new_int()
+var array<float>        activeSeries = array.new_float()
+var array<FeatureArray> activeArrays = array.new<FeatureArray>()
+
+if barstate.isfirst
+    for k = 0 to FEATURE_SLOTS - 1
+        if array.get(allEnabled, k)
+            array.push(activeIdx, k)
+            array.push(activeSeries, 0.0)
+            array.push(activeArrays, FeatureArray.new(array.new_float()))
+
+int nActive = array.size(activeIdx)
+
+if nActive > 0
+    for k = 0 to nActive - 1
+        float val = array.get(allSeries, array.get(activeIdx, k))
+        array.set(activeSeries, k, val)
+        FeatureArray fa = array.get(activeArrays, k)
+        array.push(fa.v, val)
+
+// Lorentzian distance across the active feature set. log(1+|d|) is the warped metric;
+// |d| is the un-warped alternative. Guarded against nActive == 0, where a `for 0 to -1`
+// loop would otherwise count backwards.
+get_distance(int i) =>
+    float d = 0.0
+    if nActive > 0
+        for k = 0 to nActive - 1
+            FeatureArray fa = array.get(activeArrays, k)
+            float diff = math.abs(array.get(activeSeries, k) - array.get(fa.v, i))
+            d += reduceWarping ? diff : math.log(1 + diff)
+    d
+
+// =================================
+// ==== Next Bar Classification ====
+// =================================
+
+int DIR_LONG = 1
+int DIR_SHORT = -1
+int DIR_NEUTRAL = 0
+
+int maxBarsBackIndex = last_bar_index >= maxBarsBack ? last_bar_index - maxBarsBack : 0
+
+bool isEmaUptrend   = useEmaFilter ? close > ta.ema(close, emaPeriod) : true
+bool isEmaDowntrend = useEmaFilter ? close < ta.ema(close, emaPeriod) : true
+bool isSmaUptrend   = useSmaFilter ? close > ta.sma(close, smaPeriod) : true
+bool isSmaDowntrend = useSmaFilter ? close < ta.sma(close, smaPeriod) : true
+
+float src = srcInput
+// Training label, kept exactly as the original model defines it.
+int y_train_series = src[HOLD_PERIOD] < src[0] ? DIR_SHORT : src[HOLD_PERIOD] > src[0] ? DIR_LONG : DIR_NEUTRAL
+var array<int> y_train_array = array.new_int(0)
+array.push(y_train_array, y_train_series)
+
+var array<float> predictions = array.new_float(0)
+var array<float> distances   = array.new_float(0)
+var float prediction = 0.
+var int   signal     = DIR_NEUTRAL
+
+// =========================
+// ====  Core ML Logic  ====
+// =========================
+// Search window. The original loops `0 to min(maxBarsBack-1, size-1)`, i.e. the OLDEST bars on
+// the chart; that is kept as the Remote Fractals mode. The recent-window mode searches the
+// latest maxBarsBack bars instead. Both windows exclude the current bar so it can never be its
+// own nearest neighbour, and both always run forwards (winEnd >= winStart is checked).
+
+float lastDistance = -1.0
+int lastIdx    = array.size(y_train_array) - 1
+int winStart   = useRemoteFractals ? 0 : math.max(0, lastIdx - maxBarsBack)
+int winEnd     = useRemoteFractals ? math.min(maxBarsBack - 1, lastIdx - 1) : lastIdx - 1
+int resetIndex = math.max(math.min(math.round(neighborsCount * resetFactor), neighborsCount - 1), 0)
+
+if bar_index >= maxBarsBackIndex and winEnd >= winStart
+    for i = winStart to winEnd
+        bool spacingOk = useDownsampling ? (i % DOWNSAMPLE_STRIDE != 0) : true
+        if spacingOk
+            float d = get_distance(i)
+            if d >= lastDistance
+                lastDistance := d
+                array.push(distances, d)
+                array.push(predictions, math.round(array.get(y_train_array, i)))
+                if array.size(predictions) > neighborsCount
+                    lastDistance := array.get(distances, resetIndex)
+                    array.shift(distances)
+                    array.shift(predictions)
+    prediction := array.sum(predictions)
+
+bool modelReady = bar_index >= maxBarsBackIndex
+
+// ============================
+// ==== Prediction Filters ====
+// ============================
+
+bool fVolatility = ml.filter_volatility(1, 10, useVolatilityFilter)
+bool fRegime     = ml.regime_filter(ohlc4, regimeThreshold, useRegimeFilter)
+bool fAdx        = ml.filter_adx(srcInput, 14, adxThreshold, useAdxFilter)
+bool filter_all  = fVolatility and fRegime and fAdx
+
+signal := bool(prediction > 0 and filter_all) ? DIR_LONG : bool(prediction < 0 and filter_all) ? DIR_SHORT : nz(signal[1])
+
+var int barsHeld = 0
+barsHeld := bool(ta.change(signal)) ? 0 : barsHeld + 1
+bool isHeldFourBars = barsHeld == HOLD_PERIOD
+bool isHeldLessThanFourBars = 0 < barsHeld and barsHeld < HOLD_PERIOD
+
+bool isDifferentSignalType = bool(ta.change(signal))
+
+// =========================
+// ==== Kernel Estimates ===
+// =========================
+
+float yhat1 = kernels.rationalQuadratic(srcInput, h, r, x)
+float yhat2 = kernels.gaussian(srcInput, h - lag, x)
+
+bool wasBearishRate = yhat1[2] > yhat1[1]
+bool wasBullishRate = yhat1[2] < yhat1[1]
+bool isBearishRate  = yhat1[1] > yhat1
+bool isBullishRate  = yhat1[1] < yhat1
+bool isBearishChange = isBearishRate and wasBullishRate
+bool isBullishChange = isBullishRate and wasBearishRate
+
+bool isBullishCrossAlert = ta.crossover(yhat2, yhat1)
+bool isBearishCrossAlert = ta.crossunder(yhat2, yhat1)
+bool isBullishSmooth = yhat2 >= yhat1
+bool isBearishSmooth = yhat2 <= yhat1
+
+bool alertBullish = useKernelSmoothing ? isBullishCrossAlert : isBullishChange
+bool alertBearish = useKernelSmoothing ? isBearishCrossAlert : isBearishChange
+
+bool isBullish = useKernelFilter ? (useKernelSmoothing ? isBullishSmooth : isBullishRate) : true
+bool isBearish = useKernelFilter ? (useKernelSmoothing ? isBearishSmooth : isBearishRate) : true
+
+// =================================
+// ==== Daily Kernel Filter ========
+// =================================
+// Reuses the main kernel parameters on daily candles. By default it reads the last COMPLETED
+// daily bar ([1] with lookahead_on, the standard non-repainting idiom); Use Current Daily Bar
+// reads the developing bar instead. Self-deactivates at daily and above.
+
+bool isIntraday   = timeframe.in_seconds(timeframe.period) < timeframe.in_seconds("1D")
+bool dailyTradeOn = useDailyKernel   and isIntraday
+bool dailyPbOn    = useDailyKernelPB and isIntraday
+
+daily_kernel_dir(simple bool live) =>
+    float k = kernels.rationalQuadratic(close, h, r, x)
+    int d = k > k[1] ? 1 : k < k[1] ? -1 : 0
+    live ? d : d[1]
+
+int dailyDir = nz(request.security(syminfo.tickerid, "D", daily_kernel_dir(useCurrentDaily), lookahead = useCurrentDaily ? barmerge.lookahead_off : barmerge.lookahead_on))
+
+bool isDailyBull = not dailyTradeOn or dailyDir >= 0
+bool isDailyBear = not dailyTradeOn or dailyDir <= 0
+
+// ===========================
+// ==== Entries and Exits ====
+// ===========================
+
+bool isBuySignal      = signal == DIR_LONG  and isEmaUptrend   and isSmaUptrend   and isDailyBull
+bool isSellSignal     = signal == DIR_SHORT and isEmaDowntrend and isSmaDowntrend and isDailyBear
+bool isLastSignalBuy  = signal[HOLD_PERIOD] == DIR_LONG  and isEmaUptrend[HOLD_PERIOD]   and isSmaUptrend[HOLD_PERIOD]
+bool isLastSignalSell = signal[HOLD_PERIOD] == DIR_SHORT and isEmaDowntrend[HOLD_PERIOD] and isSmaDowntrend[HOLD_PERIOD]
+bool isNewBuySignal   = isBuySignal and isDifferentSignalType
+bool isNewSellSignal  = isSellSignal and isDifferentSignalType
+
+bool startLongTrade  = isNewBuySignal and isBullish and isEmaUptrend and isSmaUptrend
+bool startShortTrade = isNewSellSignal and isBearish and isEmaDowntrend and isSmaDowntrend
+
+int barsSinceRedEntry   = ta.barssince(startShortTrade)
+int barsSinceRedExit    = ta.barssince(alertBullish)
+int barsSinceGreenEntry = ta.barssince(startLongTrade)
+int barsSinceGreenExit  = ta.barssince(alertBearish)
+bool isValidShortExit = barsSinceRedExit > barsSinceRedEntry
+bool isValidLongExit  = barsSinceGreenExit > barsSinceGreenEntry
+bool endLongTradeDynamic  = isBearishChange and isValidLongExit[1]
+bool endShortTradeDynamic = isBullishChange and isValidShortExit[1]
+
+bool endLongTradeStrict  = ((isHeldFourBars and isLastSignalBuy)  or (isHeldLessThanFourBars and isNewSellSignal and isLastSignalBuy))  and startLongTrade[HOLD_PERIOD]
+bool endShortTradeStrict = ((isHeldFourBars and isLastSignalSell) or (isHeldLessThanFourBars and isNewBuySignal  and isLastSignalSell)) and startShortTrade[HOLD_PERIOD]
+bool isDynamicExitValid = not useEmaFilter and not useSmaFilter and not useKernelSmoothing
+bool endLongTrade  = useDynamicExits and isDynamicExitValid ? endLongTradeDynamic  : endLongTradeStrict
+bool endShortTrade = useDynamicExits and isDynamicExitValid ? endShortTradeDynamic : endShortTradeStrict
+
+// ======================================
+// ==== Kernel Regression Envelope ======
+// ======================================
+
+float envAtr = ta.atr(envAtrLen)
+float envMid = (yhat1 + yhat2) / 2
+
+// Residual sigma: how far price normally strays from THIS kernel, rather than a raw range
+// measure. EMA-smoothed so the bands breathe without jittering bar to bar.
+float residual = close - envMid
+float sigma    = ta.ema(ta.stdev(residual, sigmaLen), sigmaSmooth)
+// 68.27th percentile of |residual| equals one sigma under normality, but a lone spike cannot
+// inflate it the way a standard deviation can.
+float rQuant   = ta.ema(ta.percentile_linear_interpolation(math.abs(residual), sigmaLen, 68.27), sigmaSmooth)
+float bandUnit = bandBasis == "ATR" ? envAtr : bandBasis == "Residual Quantile" ? rQuant : sigma
+bool  unitOk   = not na(bandUnit) and bandUnit > 0
+
+// Normalized stretch, in band units. This is the quantity that means the same thing across
+// volatility regimes.
+float zScore = unitOk ? residual / bandUnit : 0.0
+
+float nearUp = envMid + nearFactor * bandUnit
+float nearDn = envMid - nearFactor * bandUnit
+float farUp  = envMid + farFactor  * bandUnit
+float farDn  = envMid - farFactor  * bandUnit
+
+// Kernel slope in band units per bar. Fading a steeply sloping kernel is the dominant
+// losing case for mean reversion, so steep slopes suppress the counter-trend side.
+float kSlope = unitOk ? (yhat1 - yhat1[1]) / bandUnit : 0.0
+bool  gateDn = not useTrendGate or kSlope <=  maxSlope   // allow fading an up-stretch
+bool  gateUp = not useTrendGate or kSlope >= -maxSlope   // allow fading a down-stretch
+
+// Excursion state machine. One signal per excursion, with the tier latched at the furthest
+// extent reached, so a move that tags the far band still reports Strong when it reclaims.
+var int  excursionDir  = 0
+var bool taggedFar     = false
+var int  lastRevBar    = -10000
+
+bool outUp = unitOk and close > nearUp
+bool outDn = unitOk and close < nearDn
+
+if outUp
+    if excursionDir != 1
+        taggedFar := false
+    excursionDir := 1
+    taggedFar := taggedFar or close > farUp
+else if outDn
+    if excursionDir != -1
+        taggedFar := false
+    excursionDir := -1
+    taggedFar := taggedFar or close < farDn
+
+// Reclaim fires on the turn back inside the band; Touch on the initial breach; Close Beyond
+// one bar after a close outside the band, matching the published backtest rule.
+bool fireDn = false
+bool fireUp = false
+if revTrigger == "Reclaim"
+    fireDn := excursionDir == 1 and close < nearUp
+    fireUp := excursionDir == -1 and close > nearDn
+else if revTrigger == "Touch"
+    fireDn := outUp and not outUp[1]
+    fireUp := outDn and not outDn[1]
+else
+    fireDn := outUp[1] and not outUp[2]
+    fireUp := outDn[1] and not outDn[2]
+
+bool cooldownOk = bar_index - lastRevBar >= revCooldown
+bool armedDn = fireDn and cooldownOk and gateDn
+bool armedUp = fireUp and cooldownOk and gateUp
+
+bool revDnStrong   = armedDn and taggedFar
+bool revDnStandard = armedDn and not taggedFar
+bool revUpStrong   = armedUp and taggedFar
+bool revUpStandard = armedUp and not taggedFar
+
+if armedDn or armedUp
+    lastRevBar := bar_index
+
+// The excursion is consumed by its trigger whether or not the cooldown or trend gate let it
+// through. Otherwise a blocked reclaim would stay armed and fire bars later, at a stale price.
+// It is also cleared if price returns to the midline without ever triggering.
+if fireDn or fireUp
+    excursionDir := 0
+    taggedFar := false
+else if (excursionDir == 1 and close <= envMid) or (excursionDir == -1 and close >= envMid)
+    excursionDir := 0
+    taggedFar := false
+
+// ----- Reversion trade tracking -----
+// Each fade is resolved three ways: it reaches the kernel midline (win), it runs against us by
+// the stop distance (loss), or it times out and is booked at market. The stop is frozen at
+// entry so a widening band cannot quietly move it away from price.
+
+var int   revPos    = 0
+var float revEntry  = na
+var float revStopPx = na
+var int   revBar    = 0
+var array<float> revRets = array.new_float()
+var array<int>   revSessArr = array.new_int()
+var int revSess = 0
+
+bool revTargetLong  = false
+bool revTargetShort = false
+bool revStopped     = false
+
+if revPos == 1
+    bool hitTgt  = close >= envMid
+    bool hitStop = not na(revStopPx) and close <= revStopPx
+    bool timeOut = bar_index - revBar >= revMaxBars
+    if hitTgt or hitStop or timeOut
+        array.push(revRets, (close - revEntry) / revEntry)
+        array.push(revSessArr, revSess)
+        revTargetLong := hitTgt
+        revStopped    := not hitTgt
+        revPos := 0
+else if revPos == -1
+    bool hitTgtS  = close <= envMid
+    bool hitStopS = not na(revStopPx) and close >= revStopPx
+    bool timeOutS = bar_index - revBar >= revMaxBars
+    if hitTgtS or hitStopS or timeOutS
+        array.push(revRets, (revEntry - close) / revEntry)
+        array.push(revSessArr, revSess)
+        revTargetShort := hitTgtS
+        revStopped     := not hitTgtS
+        revPos := 0
+
+// A new fade is only opened once the previous one has resolved.
+if revPos == 0
+    if armedUp
+        revPos    := 1
+        revEntry  := close
+        revStopPx := unitOk ? close - revStopMult * bandUnit : na
+        revBar    := bar_index
+        revSess   := curSess
+    else if armedDn
+        revPos    := -1
+        revEntry  := close
+        revStopPx := unitOk ? close + revStopMult * bandUnit : na
+        revBar    := bar_index
+        revSess   := curSess
+
+bool revExitUp   = showRevExits and revTargetLong
+bool revExitDn   = showRevExits and revTargetShort
+bool revExitStop = showRevExits and revStopped
+
+bool devCond  = useDevDots and math.abs(close - yhat1) >= devMult * envAtr
+bool devBelow = devCond and not devCond[1] and close < yhat1
+bool devAbove = devCond and not devCond[1] and close > yhat1
+
+// ==========================================
+// ==== First Pullback Detection System =====
+// ==========================================
+
+float pbAtr = ta.atr(pbAtrLen)
+var float legAnchor  = na
+var float legExtreme = na
+var int   pbCount    = 0
+var bool  pbArmed    = false
+var int   trendDir   = 0
+
+if na(legAnchor)
+    legAnchor  := close
+    legExtreme := close
+
+int newDir = isBullishRate ? 1 : isBearishRate ? -1 : trendDir
+if newDir != trendDir
+    trendDir   := newDir
+    legAnchor  := close
+    legExtreme := close
+    pbCount    := 0
+    pbArmed    := false
+
+// A fresh extreme restarts the retrace measurement, so a leg that disarmed on an overly deep
+// retrace can re-arm once it has made new ground.
+bool newExtreme = trendDir == 1 ? high > legExtreme : trendDir == -1 ? low < legExtreme : false
+if trendDir == 1
+    legExtreme := math.max(legExtreme, high)
+else if trendDir == -1
+    legExtreme := math.min(legExtreme, low)
+
+bool impulseOk = trendDir == 1 ? (legExtreme - legAnchor) >= impulseMult * pbAtr : trendDir == -1 ? (legAnchor - legExtreme) >= impulseMult * pbAtr : false
+
+float legRange = math.abs(legExtreme - legAnchor)
+float retr = legRange > 0 and not newExtreme ? (trendDir == 1 ? (legExtreme - low) / legRange : (high - legExtreme) / legRange) : 0.0
+
+if impulseOk and retr >= minRetr and retr <= maxRetr
+    pbArmed := true
+else if retr > maxRetr
+    pbArmed := false
+
+bool pbResume  = trendDir == 1 ? (close > high[1] and close > open) : trendDir == -1 ? (close < low[1] and close < open) : false
+bool pbCountOk = not onlyFirstPB or pbCount == 0
+bool pbMlOkUp  = not pbRequireML or prediction > 0
+bool pbMlOkDn  = not pbRequireML or prediction < 0
+bool pbDayUp   = not dailyPbOn or dailyDir >= 0
+bool pbDayDn   = not dailyPbOn or dailyDir <= 0
+
+bool pullbackUp   = usePullback and pbArmed and impulseOk and pbResume and trendDir == 1  and pbCountOk and pbMlOkUp and pbDayUp
+bool pullbackDown = usePullback and pbArmed and impulseOk and pbResume and trendDir == -1 and pbCountOk and pbMlOkDn and pbDayDn
+
+if pullbackUp or pullbackDown
+    pbCount := pbCount + 1
+    pbArmed := false
+
+// ==========================================
+// ==== Trade Tracking, Stops & Drawdown ====
+// ==========================================
+// Placed before the plotting section so stop exits can draw their own markers.
+
+// Stop distance in price terms, evaluated fresh each bar and frozen at entry.
+float stopPriceDist = stopBasis == "ATR" ? stopDist * envAtr : stopBasis == "Percent" ? close * stopDist / 100.0 : stopDist * bandUnit
+
+var array<float> tradeRets = array.new_float()
+var array<float> maeArr    = array.new_float()
+var array<int>   mlSessArr = array.new_int()
+var float posEntry  = na
+var float posStop   = na
+var float posWorst  = na
+var int   posDir    = 0
+var int   posSess   = 0
+var bool  posWasHit = false
+var int   stoppedCount = 0
+var int   skippedLocked = 0
+
+bool stopExitLong  = false
+bool stopExitShort = false
+
+// Track worst adverse excursion while a position is open.
+if posDir == 1
+    posWorst := na(posWorst) ? low : math.min(posWorst, low)
+else if posDir == -1
+    posWorst := na(posWorst) ? high : math.max(posWorst, high)
+
+// Has the stop been touched this bar?
+bool stopTouchedLong  = posDir == 1  and not na(posStop) and (useStopIntrabar ? low  <= posStop : close <= posStop)
+bool stopTouchedShort = posDir == -1 and not na(posStop) and (useStopIntrabar ? high >= posStop : close >= posStop)
+
+if stopMode != "None" and (stopTouchedLong or stopTouchedShort)
+    posWasHit := true
+
+// Realised P&L state, in account currency.
+var float dailyPnl = 0.0
+var float cumPnl   = 0.0
+var float peakEq   = na
+var int   posContracts = 0
+
+if na(peakEq)
+    peakEq := acctSize
+
+bool newDay = ta.change(time(propDayTf)) != 0
+if newDay
+    dailyPnl := 0.0
+
+// Book the trade. A live stop fills at the stop price; everything else at the exit rule's price.
+float bookedPts = 0.0
+bool  booked    = false
+if posDir == 1
+    bool liveStop = stopMode == "Live Exit" and stopTouchedLong
+    bool normalEx = endLongTrade or startShortTrade
+    if liveStop or normalEx
+        float exitP = liveStop ? posStop : (useWorstCase ? close : high)
+        array.push(tradeRets, (exitP - posEntry) / posEntry)
+        array.push(maeArr, (posEntry - posWorst) / posEntry)
+        array.push(mlSessArr, posSess)
+        bookedPts := exitP - posEntry
+        booked := true
+        stoppedCount += posWasHit ? 1 : 0
+        stopExitLong := liveStop
+        posDir := 0
+        posWasHit := false
+else if posDir == -1
+    bool liveStopS = stopMode == "Live Exit" and stopTouchedShort
+    bool normalExS = endShortTrade or startLongTrade
+    if liveStopS or normalExS
+        float exitS = liveStopS ? posStop : (useWorstCase ? close : low)
+        array.push(tradeRets, (posEntry - exitS) / posEntry)
+        array.push(maeArr, (posWorst - posEntry) / posEntry)
+        array.push(mlSessArr, posSess)
+        bookedPts := posEntry - exitS
+        booked := true
+        stoppedCount += posWasHit ? 1 : 0
+        stopExitShort := liveStopS
+        posDir := 0
+        posWasHit := false
+
+if booked
+    float pnl = bookedPts * pointValue * posContracts
+    dailyPnl += pnl
+    cumPnl   += pnl
+
+float equityNow = acctSize + cumPnl
+peakEq := math.max(peakEq, equityNow)
+
+// Remaining budgets. A profitable day does not extend the daily allowance, which is the
+// conservative reading and matches how most funded programs actually work.
+float ddFloor     = ddType == "Trailing" ? math.min(peakEq - maxLossLimit, acctSize) : acctSize - maxLossLimit
+float remainTotal = equityNow - ddFloor
+float remainDaily = dailyLimit + math.min(dailyPnl, 0.0)
+float tighterBudget = math.max(math.min(remainDaily, remainTotal), 0.0)
+bool  dailyLocked = usePropMode and remainDaily <= 0
+bool  totalLocked = usePropMode and remainTotal <= 0
+bool  propLocked  = dailyLocked or totalLocked
+
+// Position sizing: cash risk divided by what one contract loses if the stop is hit.
+float riskDollars   = usePropMode ? tighterBudget * propRiskPct / 100.0 : acctSize * riskPct / 100.0
+float riskPerUnit   = stopPriceDist * pointValue
+float posSizeUnits  = riskPerUnit > 0 ? riskDollars / riskPerUnit : na
+int   wholeContracts = not na(posSizeUnits) ? int(math.floor(posSizeUnits)) : 0
+
+// Open a new position once the previous one has resolved. Contracts are frozen at entry so
+// the P&L of this trade is booked at the size that was actually indicated when it opened.
+// A breached prop account takes no further trades: a daily breach clears at the next session,
+// a drawdown breach is permanent, exactly as on a real funded account.
+if posDir == 0 and (startLongTrade or startShortTrade)
+    if propLocked
+        skippedLocked += 1
+    else if startLongTrade
+        posDir   := 1
+        posEntry := close
+        posWorst := low
+        posSess  := curSess
+        posStop  := stopMode == "None" ? na : close - stopPriceDist
+        posContracts := wholeContracts
+    else
+        posDir   := -1
+        posEntry := close
+        posWorst := high
+        posSess  := curSess
+        posStop  := stopMode == "None" ? na : close + stopPriceDist
+        posContracts := wholeContracts
+
+// =========================
+// ==== Color Handling =====
+// =========================
+
+// Gradient intensity scales off Neighbors Count, so a high k does not saturate every strong bar.
+pred_color(float pred) =>
+    float span = math.max(float(neighborsCount), 1.0)
+    float frac = math.min(math.abs(pred) / span, 1.0)
+    int   transp = useGradient ? int(math.round(90 - frac * 90)) : 0
+    pred > 0 ? color.new(C_BULL, transp) : pred < 0 ? color.new(C_BEAR, transp) : color.new(C_NEUTRAL, 50)
+
+color c_pred = pred_color(prediction)
+color c_bars = showBarColors and modelReady ? c_pred : na
+
+// =========================
+// ==== Plotting ===========
+// =========================
+
+color kernelColor = showKernelEstimate ? ((useKernelSmoothing ? isBullishSmooth : isBullishRate) ? C_BULL : C_BEAR) : na
+plot(yhat1, "Kernel Regression Estimate", color=kernelColor, linewidth=2)
+
+// Envelope ribbon: four filled zones (mid to near, near to far, each side) rather than one fill.
+pMid   = plot(showEnvelope ? envMid : na, "Envelope Average Band", color=showEnvelope ? color.new(C_NEUTRAL, 45) : na, linewidth=1)
+pNearU = plot(showEnvelope ? nearUp : na, "Near Upper", color=showEnvelope ? color.new(C_NEUTRAL, 70) : na)
+pNearD = plot(showEnvelope ? nearDn : na, "Near Lower", color=showEnvelope ? color.new(C_NEUTRAL, 70) : na)
+pFarU  = plot(showEnvelope ? farUp  : na, "Far Upper",  color=showEnvelope ? color.new(C_NEUTRAL, 60) : na)
+pFarD  = plot(showEnvelope ? farDn  : na, "Far Lower",  color=showEnvelope ? color.new(C_NEUTRAL, 60) : na)
+
+fill(pMid,   pNearU, color=showEnvelope ? color.new(C_BEAR, 92) : na, title="Upper Inner Zone")
+fill(pNearU, pFarU,  color=showEnvelope ? color.new(C_BEAR, 85) : na, title="Upper Outer Zone")
+fill(pMid,   pNearD, color=showEnvelope ? color.new(C_BULL, 92) : na, title="Lower Inner Zone")
+fill(pNearD, pFarD,  color=showEnvelope ? color.new(C_BULL, 85) : na, title="Lower Outer Zone")
+
+int sigOffset = alignSignals ? 0 : 1
+
+// Entry / Exit
+// Both calls take `prediction` unmodified: pred_color() selects the colour from the SIGN, so
+// negating it on the short side would paint sells with the bullish colour.
+plotshape(startLongTrade  and not labelEntries, "Buy",  shape.labelup,   location.belowbar, color=pred_color(prediction), size=size.small)
+plotshape(startShortTrade and not labelEntries, "Sell", shape.labeldown, location.abovebar, color=pred_color(prediction), size=size.small)
+plotshape(startLongTrade  and labelEntries, "Buy (Labeled)",  shape.labelup,   location.belowbar, color=pred_color(prediction), textcolor=color.white, text="LONG",  size=size.small)
+plotshape(startShortTrade and labelEntries, "Sell (Labeled)", shape.labeldown, location.abovebar, color=pred_color(prediction), textcolor=color.white, text="SHORT", size=size.small)
+plotshape(endLongTrade  and showExits ? high : na, "Stop Buy Cross",  shape.xcross, location.absolute, color=C_BULL, size=size.tiny)
+plotshape(endShortTrade and showExits ? low  : na, "Stop Sell Cross", shape.xcross, location.absolute, color=C_BEAR, size=size.tiny)
+
+// Continuation
+plotshape(pullbackUp,   "Pullback Up",   shape.triangleup,   location.belowbar, color=C_BULL, size=size.tiny, offset=sigOffset)
+plotshape(pullbackDown, "Pullback Down", shape.triangledown, location.abovebar, color=C_BEAR, size=size.tiny, offset=sigOffset)
+
+// Mean reversion: the emoji is the symbol itself, drawn with a transparent shape carrying text.
+plotshape(showMeanReversion and revUpStandard, "Standard Up",   shape.circle, location.belowbar, color=color.new(color.white, 100), text="🔄", textcolor=C_BULL, size=size.tiny, offset=sigOffset)
+plotshape(showMeanReversion and revDnStandard, "Standard Down", shape.circle, location.abovebar, color=color.new(color.white, 100), text="🔄", textcolor=C_BEAR, size=size.tiny, offset=sigOffset)
+plotshape(showMeanReversion and revUpStrong,   "Strong Up",     shape.circle, location.belowbar, color=color.new(color.white, 100), text="⬆",  textcolor=C_BULL, size=size.small, offset=sigOffset)
+plotshape(showMeanReversion and revDnStrong,   "Strong Down",   shape.circle, location.abovebar, color=color.new(color.white, 100), text="⬇",  textcolor=C_BEAR, size=size.small, offset=sigOffset)
+
+// Reversion target reached (fade hit the midline)
+plotshape(showMeanReversion and revExitUp ? high : na, "Reversion Target Up",   shape.xcross, location.absolute, color=color.new(C_BULL, 40), size=size.tiny, offset=sigOffset)
+plotshape(showMeanReversion and revExitDn ? low  : na, "Reversion Target Down", shape.xcross, location.absolute, color=color.new(C_BEAR, 40), size=size.tiny, offset=sigOffset)
+plotshape(showMeanReversion and revExitStop ? close : na, "Reversion Stopped", shape.xcross, location.absolute, color=color.new(C_NEUTRAL, 20), size=size.tiny, offset=sigOffset)
+
+// Live stop exits
+plotshape(stopExitLong  ? low  : na, "Stop Exit Long",  shape.xcross, location.absolute, color=C_BEAR, size=size.small)
+plotshape(stopExitShort ? high : na, "Stop Exit Short", shape.xcross, location.absolute, color=C_BEAR, size=size.small)
+
+// Deviation dots
+plotshape(devBelow, "Deviation Dot Below", shape.circle, location.belowbar, color=C_BULL, size=size.tiny, offset=sigOffset)
+plotshape(devAbove, "Deviation Dot Above", shape.circle, location.abovebar, color=C_BEAR, size=size.tiny, offset=sigOffset)
+
+// Vote-score label: bare tinted number, no bubble.
+float atrSpaced = ta.atr(1)
+float labelY = useAtrOffset ? (prediction > 0 ? high + atrSpaced : low - atrSpaced) : (prediction > 0 ? high + hl2 * barPredOffset / 20 : low - hl2 * barPredOffset / 30)
+if showBarPredictions and modelReady and not na(prediction)
+    label.new(bar_index, labelY, str.tostring(prediction, "#"), xloc.bar_index, yloc.price, color.new(color.white, 100), label.style_none, c_pred, size.small)
+
+barcolor(c_bars)
+
+// ================
+// ==== Alerts ====
+// ================
+// Identifiers match the published alert legend.
+
+alertcondition(startLongTrade,  "Open Long ▲",  'LC Open Long ▲ | {{ticker}}@{{close}} | ({{interval}})')
+alertcondition(startShortTrade, "Open Short ▼", 'LC Open Short ▼ | {{ticker}}@{{close}} | ({{interval}})')
+alertcondition(endLongTrade,    "Close Long ▲",  'LC Close Long ▲ | {{ticker}}@{{close}} | ({{interval}})')
+alertcondition(endShortTrade,   "Close Short ▼", 'LC Close Short ▼ | {{ticker}}@{{close}} | ({{interval}})')
+
+alertcondition(pullbackUp,   "Upward First Pullback Detected",   'LC Upward First Pullback ▲ | {{ticker}}@{{close}} | ({{interval}})')
+alertcondition(pullbackDown, "Downward First Pullback Detected", 'LC Downward First Pullback ▼ | {{ticker}}@{{close}} | ({{interval}})')
+
+alertcondition(revUpStandard, "Upward Mean Reversion Detected",          'LC Upward Mean Reversion | {{ticker}}@{{close}} | ({{interval}})')
+alertcondition(revDnStandard, "Downward Mean Reversion Detected",        'LC Downward Mean Reversion | {{ticker}}@{{close}} | ({{interval}})')
+alertcondition(revUpStrong,   "Strong Upward Mean Reversion Detected",   'LC Strong Upward Mean Reversion | {{ticker}}@{{close}} | ({{interval}})')
+alertcondition(revDnStrong,   "Strong Downward Mean Reversion Detected", 'LC Strong Downward Mean Reversion | {{ticker}}@{{close}} | ({{interval}})')
+
+alertcondition(stopExitLong or stopExitShort, "Stop Hit", 'LC Stop Hit | {{ticker}}@{{close}} | ({{interval}})')
+
+alertcondition(revTargetLong or revTargetShort, "Mean Reversion Target Reached", 'LC Mean Reversion Target Reached | {{ticker}}@{{close}} | ({{interval}})')
+
+alertcondition(devBelow, "Price Far Below Kernel", 'LC Price Far Below Kernel | {{ticker}}@{{close}} | ({{interval}})')
+alertcondition(devAbove, "Price Far Above Kernel", 'LC Price Far Above Kernel | {{ticker}}@{{close}} | ({{interval}})')
+
+alertcondition(alertBullish, "Kernel Bullish Color Change", 'LC Kernel Bullish ▲ | {{ticker}}@{{close}} | ({{interval}})')
+alertcondition(alertBearish, "Kernel Bearish Color Change", 'LC Kernel Bearish ▼ | {{ticker}}@{{close}} | ({{interval}})')
+
+// =====================
+// ==== Backtesting ====
+// =====================
+// The listing documents a -6 to +6 stream but not the code assignments. [UNVERIFIED] map:
+//   ±1  trade entries        ±2  trade exits         (same codes as the open-source v2 stream)
+//   ±3  first pullbacks      ±4  regular reversals    ±5  strong reversals
+//   ±6  deviation dots (custom mean reversion)
+// Positive = bullish event (long entry, long exit, up-reversion, dot BELOW the kernel).
+//
+// One bar can carry several events but a stream holds one number, so the combined stream
+// gives priority to the trade-defining codes: entries, then exits, then the rest. Nothing is
+// lost, because each family also has its own stream below. Point an external backtester at
+// the family stream it actually trades.
+
+float btML = switch
+    startLongTrade  =>  1.0
+    startShortTrade => -1.0
+    endLongTrade    =>  2.0
+    endShortTrade   => -2.0
+    => na
+
+float btRev = switch
+    revUpStrong   =>  5.0
+    revDnStrong   => -5.0
+    revUpStandard =>  4.0
+    revDnStandard => -4.0
+    => na
+
+float btPB  = pullbackUp ? 3.0 : pullbackDown ? -3.0 : na
+float btDev = devBelow ? 6.0 : devAbove ? -6.0 : na
+
+float backTestStream = not na(btML) ? btML : not na(btRev) ? btRev : not na(btPB) ? btPB : btDev
+
+plot(backTestStream, "Backtest Stream",        display=display.none)
+plot(btML,           "Backtest: ML Trades",    display=display.none)
+plot(btRev,          "Backtest: Reversion",    display=display.none)
+plot(btPB,           "Backtest: Pullbacks",    display=display.none)
+plot(btDev,          "Backtest: Deviation",    display=display.none)
+
+// ==============================
+// ==== Calibration Panel =======
+// ==============================
+// Per-trade returns are tracked so the panel can report Profit Factor, Sortino and Sharpe,
+// which the open-source stats helper does not produce.
+// Worst-case exits at the close; otherwise at the favorable intrabar extreme.
+
+var table calibTable = table.new(TBL_POS, 2, 37, frame_color=#3A3E47, frame_width=1, border_width=1, border_color=color.new(#3A3E47, 40))
+
+// Win rate and count for one session, from a returns array and its parallel session array.
+sess_stat(array<float> rets, array<int> sessions, simple int target) =>
+    int sn = 0
+    int sw = 0
+    if array.size(rets) > 0
+        for i = 0 to array.size(rets) - 1
+            if array.get(sessions, i) == target
+                sn += 1
+                if array.get(rets, i) > 0
+                    sw += 1
+    sn > 0 ? str.tostring(sw / float(sn), "#.#%") + "  (" + str.tostring(sn, "#") + ")" : "—"
+
+panel_cell(int col, int row, string txt, bool header) =>
+    table.cell(calibTable, col, row, txt, text_halign=col == 0 ? text.align_left : text.align_right, bgcolor=header ? tblHeadBg : tblCellBg, text_color=header ? tblHeadTx : tblCellTx, text_size=TBL_SIZE, text_font_family=TBL_FONT)
+
+if showTradeStats and barstate.islast
+    table.clear(calibTable, 0, 0, 1, 36)
+    int n = array.size(tradeRets)
+    float gp = 0.0
+    float gl = 0.0
+    int wins = 0
+    int losses = 0
+    float sumRet = 0.0
+    float sumSqDown = 0.0
+    if n > 0
+        for i = 0 to n - 1
+            float rt = array.get(tradeRets, i)
+            sumRet += rt
+            if rt > 0
+                wins += 1
+                gp += rt
+            else
+                losses += 1
+                gl += math.abs(rt)
+                sumSqDown += rt * rt
+    float meanRet = n > 0 ? sumRet / n : na
+    float sd      = n > 1 ? array.stdev(tradeRets) : na
+    float downDev = n > 0 and losses > 0 ? math.sqrt(sumSqDown / n) : na
+    float avgWin  = wins > 0 ? gp / wins : na
+    float avgLoss = losses > 0 ? gl / losses : na
+
+    panel_cell(0, 0, "⚙ Calibration Panel", true)
+    panel_cell(1, 0, syminfo.ticker, true)
+    panel_cell(0, 1, "Win Rate", false)
+    panel_cell(1, 1, n > 0 ? str.tostring(wins / float(n), "#.#%") : "—", false)
+    panel_cell(0, 2, "Total Trades", false)
+    panel_cell(1, 2, str.tostring(n, "#"), false)
+    panel_cell(0, 3, "Wins/Losses", false)
+    panel_cell(1, 3, str.tostring(wins, "#") + "W|" + str.tostring(losses, "#") + "L", false)
+    panel_cell(0, 4, "W/L Ratio", false)
+    panel_cell(1, 4, not na(avgWin) and not na(avgLoss) and avgLoss > 0 ? str.tostring(avgWin / avgLoss, "0.00") : "—", false)
+    panel_cell(0, 5, "Profit Factor", false)
+    panel_cell(1, 5, gl > 0 ? str.tostring(gp / gl, "0.0") : "—", false)
+    panel_cell(0, 6, "Sortino Ratio", false)
+    panel_cell(1, 6, not na(downDev) and downDev > 0 ? str.tostring(meanRet / downDev, "0.000") : "—", false)
+    panel_cell(0, 7, "Sharpe Ratio", false)
+    panel_cell(1, 7, not na(sd) and sd > 0 ? str.tostring(meanRet / sd, "0.00") : "—", false)
+
+    // Drawdown from the compounded equity curve, plus adverse excursion per trade.
+    float eq = 1.0
+    float peak = 1.0
+    float maxDD = 0.0
+    float maeSum = 0.0
+    float maeWorst = 0.0
+    if n > 0
+        for i = 0 to n - 1
+            eq *= 1 + array.get(tradeRets, i)
+            peak := math.max(peak, eq)
+            maxDD := math.max(maxDD, (peak - eq) / peak)
+            float m = array.get(maeArr, i)
+            maeSum += m
+            maeWorst := math.max(maeWorst, m)
+
+    panel_cell(0, 8, "Max Drawdown", false)
+    panel_cell(1, 8, n > 0 ? str.tostring(maxDD * 100, "0.00") + "%" : "—", false)
+    panel_cell(0, 9, "Avg MAE", false)
+    panel_cell(1, 9, n > 0 ? str.tostring(maeSum / n * 100, "0.00") + "%" : "—", false)
+    panel_cell(0, 10, "Worst MAE", false)
+    panel_cell(1, 10, n > 0 ? str.tostring(maeWorst * 100, "0.00") + "%" : "—", false)
+    panel_cell(0, 11, stopMode == "Live Exit" ? "Stopped Out" : "Would Stop Out", false)
+    panel_cell(1, 11, stopMode == "None" ? "—" : str.tostring(stoppedCount, "#") + " (" + (n > 0 ? str.tostring(stoppedCount / float(n), "#.#%") : "—") + ")", false)
+
+    int row = 12
+    panel_cell(0, row, "Sizing", true)
+    panel_cell(1, row, stopBasis + "  x" + str.tostring(pointValue, "0.##"), true)
+    panel_cell(0, row + 1, "Stop Distance", false)
+    panel_cell(1, row + 1, stopMode == "None" ? "—" : str.tostring(stopPriceDist, format.mintick), false)
+    panel_cell(0, row + 2, "Risk / Contract", false)
+    panel_cell(1, row + 2, stopMode == "None" ? "—" : str.tostring(riskPerUnit, "0.00"), false)
+    panel_cell(0, row + 3, "Contracts", false)
+    panel_cell(1, row + 3, not na(posSizeUnits) and stopMode != "None" ? str.tostring(posSizeUnits, "0.00") + "  (" + str.tostring(wholeContracts, "#") + ")" : "—", false)
+    panel_cell(0, row + 4, "Risk / Trade", false)
+    panel_cell(1, row + 4, str.tostring(riskDollars, "0.00"), false)
+    row += 5
+
+    if usePropMode
+        panel_cell(0, row, "Prop Limits", true)
+        panel_cell(1, row, ddType, true)
+        panel_cell(0, row + 1, "Day P&L", false)
+        panel_cell(1, row + 1, str.tostring(dailyPnl, "0.00"), false)
+        panel_cell(0, row + 2, "Daily Left", false)
+        panel_cell(1, row + 2, str.tostring(remainDaily, "0.00"), false)
+        panel_cell(0, row + 3, "Drawdown Left", false)
+        panel_cell(1, row + 3, str.tostring(remainTotal, "0.00"), false)
+        panel_cell(0, row + 4, "Status", false)
+        panel_cell(1, row + 4, totalLocked ? "BREACHED (DD)" : dailyLocked ? "LOCKED (daily)" : "OK  (" + str.tostring(tighterBudget, "0") + " left)", false)
+        panel_cell(0, row + 5, "Skipped (locked)", false)
+        panel_cell(1, row + 5, str.tostring(skippedLocked, "#"), false)
+        row += 6
+
+    // Mean reversion block, tracked separately from the ML entries.
+    int rn = array.size(revRets)
+    int rWins = 0
+    float rSum = 0.0
+    if rn > 0
+        for i = 0 to rn - 1
+            float rr = array.get(revRets, i)
+            rSum += rr
+            if rr > 0
+                rWins += 1
+    int rLosses = rn - rWins
+
+    panel_cell(0, row, "Mean Reversion", true)
+    panel_cell(1, row, revTrigger, true)
+    panel_cell(0, row + 1, "MR Win Rate", false)
+    panel_cell(1, row + 1, rn > 0 ? str.tostring(rWins / float(rn), "#.#%") : "—", false)
+    panel_cell(0, row + 2, "MR Trades", false)
+    panel_cell(1, row + 2, str.tostring(rn, "#"), false)
+    panel_cell(0, row + 3, "MR Wins/Losses", false)
+    panel_cell(1, row + 3, str.tostring(rWins, "#") + "W|" + str.tostring(rLosses, "#") + "L", false)
+    panel_cell(0, row + 4, "MR Avg Return", false)
+    panel_cell(1, row + 4, rn > 0 ? str.tostring(rSum / rn * 100, "0.00") + "%" : "—", false)
+    row += 5
+
+    if dailyTradeOn or dailyPbOn
+        panel_cell(0, row, "Daily Kernel", false)
+        panel_cell(1, row, (dailyDir > 0 ? "▲ Rising" : dailyDir < 0 ? "▼ Falling" : "Flat") + (useCurrentDaily ? " (live)" : " (prior day)"), false)
+        row += 1
+
+    // Session breakdown, attributed by entry bar. Values read "win rate (trade count)".
+    if useSessStats
+        panel_cell(0, row, "By Session", true)
+        panel_cell(1, row, SESS_TZ, true)
+        panel_cell(0, row + 1, s1Name + " ML", false)
+        panel_cell(1, row + 1, sess_stat(tradeRets, mlSessArr, 1), false)
+        panel_cell(0, row + 2, s2Name + " ML", false)
+        panel_cell(1, row + 2, sess_stat(tradeRets, mlSessArr, 2), false)
+        panel_cell(0, row + 3, s3Name + " ML", false)
+        panel_cell(1, row + 3, sess_stat(tradeRets, mlSessArr, 3), false)
+        panel_cell(0, row + 4, s1Name + " MR", false)
+        panel_cell(1, row + 4, sess_stat(revRets, revSessArr, 1), false)
+        panel_cell(0, row + 5, s2Name + " MR", false)
+        panel_cell(1, row + 5, sess_stat(revRets, revSessArr, 2), false)
+        panel_cell(0, row + 6, s3Name + " MR", false)
+        panel_cell(1, row + 6, sess_stat(revRets, revSessArr, 3), false)
+        row += 7
+
+    table.cell(calibTable, 0, row, "Not a substitute for proper backtesting.", text_halign=text.align_center, bgcolor=tblHeadBg, text_color=tblHeadTx, text_size=size.tiny, text_font_family=TBL_FONT)
+    table.merge_cells(calibTable, 0, row, 1, row)
