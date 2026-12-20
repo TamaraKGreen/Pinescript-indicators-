@@ -77,6 +77,7 @@ bool  showMeanReversion  = input.bool(true, "Show Mean Reversion", group=G_DISP,
 bool  showBarColors      = input.bool(true, "Show Bar Colors", group=G_DISP, tooltip="Colors each bar by the model's prediction.")
 bool  useGradient        = input.bool(true, "Use Confidence Gradient", group=G_DISP, tooltip="Bar and label intensity scale with the vote score, so a unanimous ±k bar is solid and a ±1 bar is faint. Off paints every bar at full strength.")
 bool  showBarPredictions = input.bool(true, "Show Bar Predictions", group=G_DISP, tooltip="Displays the raw prediction score as a numeric label on each bar.")
+bool  onlyChangedPred    = input.bool(false, "Only Show Changed Prediction Values", group=G_DISP, tooltip="With Show Bar Predictions on, draws a vote label only when the vote differs from the previous bar. Fewer labels, same votes: the classifier is not affected.")
 bool  labelEntries       = input.bool(true, "Label Entries LONG/SHORT", group=G_DISP, tooltip="Writes the word LONG or SHORT into the entry marker. Removes any ambiguity between entry arrows and the pullback, reversion and exit markers, which are all smaller and unlabeled.")
 bool  alignSignals       = input.bool(false, "Align Signal with Current Bar", group=G_DISP, tooltip="Moves the first-pullback triangles only. On: they plot on the bar that detected them. Off: they plot one bar earlier. Placement never changes when an alert fires, so when judging timing, a triangle drawn one bar early was not knowable on that bar.")
 bool  useAtrOffset       = input.bool(true, "Use ATR Offset", group=G_DISP, tooltip="Positions prediction labels using ATR so they stay legible regardless of volatility.")
@@ -287,6 +288,7 @@ int   revMaxBars   = input.int(50, "Max Bars", minval=1, group=G_ENV, inline="rs
 
 bool  useDevDots  = input.bool(false, "Enable Custom Mean Reversion Alerts", group=G_ENV, inline="dev2")
 float devMult     = input.float(2.5, "ATR Multiple", minval=0.1, step=0.1, group=G_ENV, inline="dev2", tooltip="Price Far Above/Below Kernel alerts fire when price first moves this many ATR away from the main kernel line, whether or not the dots are enabled. The Enable checkbox only draws the Deviation Dots.")
+bool  showDevMarkers = input.bool(true, "Show Deviation Markers", group=G_ENV, tooltip="Chart only. Draws the Deviation Dots (Enable Custom Mean Reversion Alerts must also be on) and a label on the last bar giving price's distance from the kernel in ATR. The Price Far alerts fire either way.")
 
 // ==========================================
 // ==== 📈 First Pullback Detection =========
@@ -1033,13 +1035,25 @@ plotshape(stopExitLong ? low : stopExitShort ? high : na, "Stop Exit", shape.xcr
 
 // Deviation dots
 // Half an ATR clear of the wick, below for far-below and above for far-above.
-float devDotPx = useDevDots ? (devBelow ? low - 0.5 * envAtr : devAbove ? high + 0.5 * envAtr : na) : na
+float devDotPx = useDevDots and showDevMarkers ? (devBelow ? low - 0.5 * envAtr : devAbove ? high + 0.5 * envAtr : na) : na
 plotshape(devDotPx, "Deviation Dot", shape.circle, location.absolute, color=devBelow ? C_BULL : C_BEAR, size=size.tiny)
+
+// Last-bar distance label: how far price sits from the kernel, in ATR, against the alert threshold.
+var label devDistLbl = na
+if barstate.islast
+    label.delete(devDistLbl)
+    devDistLbl := na
+    if showDevMarkers and not na(yhat1) and envAtr > 0
+        float distAtr = (close - yhat1) / envAtr
+        string distTxt = (distAtr >= 0 ? "+" : "") + str.tostring(distAtr, "0.00") + " ATR from kernel (alert at " + str.tostring(devMult, "0.0#") + ")"
+        color distCol = math.abs(distAtr) >= devMult ? (distAtr < 0 ? C_BULL : C_BEAR) : C_NEUTRAL
+        devDistLbl := label.new(bar_index + 2, close, distTxt, xloc.bar_index, yloc.price, distCol, label.style_label_left, color.white, size.small)
 
 // Vote-score label: bare tinted number, no bubble.
 float atrSpaced = ta.atr(1)
 float labelY = useAtrOffset ? (prediction > 0 ? high + atrSpaced : low - atrSpaced) : (prediction > 0 ? high + hl2 * barPredOffset / 20 : low - hl2 * barPredOffset / 30)
-if showBarPredictions and modelReady and not na(prediction)
+bool predChanged = na(prediction[1]) or prediction != prediction[1]
+if showBarPredictions and modelReady and not na(prediction) and (not onlyChangedPred or predChanged)
     label.new(bar_index, labelY, str.tostring(prediction, "#"), xloc.bar_index, yloc.price, color.new(color.white, 100), label.style_none, c_pred, size.small)
 
 barcolor(c_bars)
@@ -1068,6 +1082,11 @@ alertcondition(revTargetLong or revTargetShort, "Mean Reversion Target Reached",
 
 alertcondition(devBelow, "Price Far Below Kernel", 'LC Price Far Below Kernel | {{ticker}}@{{close}} | ({{interval}})')
 alertcondition(devAbove, "Price Far Above Kernel", 'LC Price Far Above Kernel | {{ticker}}@{{close}} | ({{interval}})')
+alertcondition(devBelow or devAbove, "Price Far From Kernel", 'LC Price Far From Kernel | {{ticker}}@{{close}} | ({{interval}})')
+
+// Either-direction alerts. Close Position follows the active exit mode, like the separate close alerts.
+alertcondition(startLongTrade or startShortTrade, "Open Position ▲▼",  'LC Open Position ▲▼ | {{ticker}}@{{close}} | ({{interval}})')
+alertcondition(endLongTrade or endShortTrade,     "Close Position ▲▼", 'LC Close Position ▲▼ | {{ticker}}@{{close}} | ({{interval}})')
 
 alertcondition(alertBullish, "Kernel Bullish Color Change", 'LC Kernel Bullish ▲ | {{ticker}}@{{close}} | ({{interval}})')
 alertcondition(alertBearish, "Kernel Bearish Color Change", 'LC Kernel Bearish ▼ | {{ticker}}@{{close}} | ({{interval}})')
