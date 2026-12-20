@@ -984,10 +984,12 @@ plot(yhat1, "Kernel Regression Estimate", color=kernelColor, linewidth=2)
 
 // Envelope ribbon: four filled zones (mid to near, near to far, each side) rather than one fill.
 pMid   = plot(showEnvelope ? envMid : na, "Envelope Average Band", color=showEnvelope ? color.new(C_NEUTRAL, 45) : na, linewidth=1)
-pNearU = plot(showEnvelope ? nearUp : na, "Near Upper", color=showEnvelope ? color.new(C_NEUTRAL, 70) : na)
-pNearD = plot(showEnvelope ? nearDn : na, "Near Lower", color=showEnvelope ? color.new(C_NEUTRAL, 70) : na)
-pFarU  = plot(showEnvelope ? farUp  : na, "Far Upper",  color=showEnvelope ? color.new(C_NEUTRAL, 60) : na)
-pFarD  = plot(showEnvelope ? farDn  : na, "Far Lower",  color=showEnvelope ? color.new(C_NEUTRAL, 60) : na)
+// The four edge lines use a fixed colour (restyle them in the Style tab). A colour taken from an
+// input costs an extra plot slot per line, and the script sits close to the 64-slot limit.
+pNearU = plot(showEnvelope ? nearUp : na, "Near Upper", color=color.new(#5A5E68, 70))
+pNearD = plot(showEnvelope ? nearDn : na, "Near Lower", color=color.new(#5A5E68, 70))
+pFarU  = plot(showEnvelope ? farUp  : na, "Far Upper",  color=color.new(#5A5E68, 60))
+pFarD  = plot(showEnvelope ? farDn  : na, "Far Lower",  color=color.new(#5A5E68, 60))
 
 fill(pMid,   pNearU, color=showEnvelope ? color.new(C_BEAR, 92) : na, title="Upper Inner Zone")
 fill(pNearU, pFarU,  color=showEnvelope ? color.new(C_BEAR, 85) : na, title="Upper Outer Zone")
@@ -1001,12 +1003,14 @@ int pbOffset = alignSignals ? 0 : -1
 // Entry / Exit
 // Both calls take `prediction` unmodified: pred_color() selects the colour from the SIGN, so
 // negating it on the short side would paint sells with the bullish colour.
-plotshape(startLongTrade  and not labelEntries, "Buy",  shape.labelup,   location.belowbar, color=pred_color(prediction), size=size.small)
-plotshape(startShortTrade and not labelEntries, "Sell", shape.labeldown, location.abovebar, color=pred_color(prediction), size=size.small)
-plotshape(startLongTrade  and labelEntries, "Buy (Labeled)",  shape.labelup,   location.belowbar, color=pred_color(prediction), textcolor=color.white, text="LONG",  size=size.small)
-plotshape(startShortTrade and labelEntries, "Sell (Labeled)", shape.labeldown, location.abovebar, color=pred_color(prediction), textcolor=color.white, text="SHORT", size=size.small)
-plotshape(endLongTrade  and showExits ? high : na, "Stop Buy Cross",  shape.xcross, location.absolute, color=C_BULL, size=size.tiny)
-plotshape(endShortTrade and showExits ? low  : na, "Stop Sell Cross", shape.xcross, location.absolute, color=C_BEAR, size=size.tiny)
+// Plot-slot budget: Pine allows 64, and every alertcondition and every input-coloured plot or
+// shape costs extra slots. Markers that differ only by side share one shape with a series colour.
+// Entry text is always set and hidden with a transparent colour when labels are off.
+color entryTextCol = labelEntries ? color.white : color.new(color.white, 100)
+plotshape(startLongTrade,  "Buy",  shape.labelup,   location.belowbar, color=pred_color(prediction), textcolor=entryTextCol, text="LONG",  size=size.small)
+plotshape(startShortTrade, "Sell", shape.labeldown, location.abovebar, color=pred_color(prediction), textcolor=entryTextCol, text="SHORT", size=size.small)
+float exitCrossPx = showExits ? (endLongTrade ? high : endShortTrade ? low : na) : na
+plotshape(exitCrossPx, "Exit Cross", shape.xcross, location.absolute, color=endLongTrade ? C_BULL : C_BEAR, size=size.tiny)
 
 // Continuation
 plotshape(pullbackUp,   "Pullback Up",   shape.triangleup,   location.belowbar, color=C_BULL, size=size.tiny, offset=pbOffset)
@@ -1019,17 +1023,18 @@ plotshape(showMeanReversion and revUpStrong,   "Strong Up",     shape.circle, lo
 plotshape(showMeanReversion and revDnStrong,   "Strong Down",   shape.circle, location.abovebar, color=color.new(color.white, 100), text="⬇",  textcolor=C_BEAR, size=size.small)
 
 // Reversion target reached (fade hit the midline)
-plotshape(showMeanReversion and revExitUp ? high : na, "Reversion Target Up",   shape.xcross, location.absolute, color=color.new(C_BULL, 40), size=size.tiny)
-plotshape(showMeanReversion and revExitDn ? low  : na, "Reversion Target Down", shape.xcross, location.absolute, color=color.new(C_BEAR, 40), size=size.tiny)
-plotshape(showMeanReversion and revExitStop ? close : na, "Reversion Stopped", shape.xcross, location.absolute, color=color.new(C_NEUTRAL, 20), size=size.tiny)
+// One shape for all three reversion exits: target up (high), target down (low), stopped (close).
+float revExitPx  = showMeanReversion ? (revExitUp ? high : revExitDn ? low : revExitStop ? close : na) : na
+color revExitCol = revExitUp ? color.new(C_BULL, 40) : revExitDn ? color.new(C_BEAR, 40) : color.new(C_NEUTRAL, 20)
+plotshape(revExitPx, "Reversion Exit", shape.xcross, location.absolute, color=revExitCol, size=size.tiny)
 
 // Live stop exits
-plotshape(stopExitLong  ? low  : na, "Stop Exit Long",  shape.xcross, location.absolute, color=C_BEAR, size=size.small)
-plotshape(stopExitShort ? high : na, "Stop Exit Short", shape.xcross, location.absolute, color=C_BEAR, size=size.small)
+plotshape(stopExitLong ? low : stopExitShort ? high : na, "Stop Exit", shape.xcross, location.absolute, color=C_BEAR, size=size.small)
 
 // Deviation dots
-plotshape(useDevDots and devBelow, "Deviation Dot Below", shape.circle, location.belowbar, color=C_BULL, size=size.tiny)
-plotshape(useDevDots and devAbove, "Deviation Dot Above", shape.circle, location.abovebar, color=C_BEAR, size=size.tiny)
+// Half an ATR clear of the wick, below for far-below and above for far-above.
+float devDotPx = useDevDots ? (devBelow ? low - 0.5 * envAtr : devAbove ? high + 0.5 * envAtr : na) : na
+plotshape(devDotPx, "Deviation Dot", shape.circle, location.absolute, color=devBelow ? C_BULL : C_BEAR, size=size.tiny)
 
 // Vote-score label: bare tinted number, no bubble.
 float atrSpaced = ta.atr(1)
