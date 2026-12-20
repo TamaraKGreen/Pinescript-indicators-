@@ -65,7 +65,7 @@ bool  useDynamicExits = input.bool(false, "Use Dynamic Exits", group=G_GEN, tool
 float resetFactor     = input.float(0.75, "Reset Factor", minval=0.1, maxval=0.99, step=0.05, group=G_GEN, tooltip="Where in the sorted distance array the running threshold resets once the neighbor list is full. Lower values create more selective neighbor choices; higher values are more lenient.")
 bool  useDownsampling = input.bool(false, "Use Downsampling", group=G_GEN, tooltip="Skips candidate bars on a fixed chronological stride, guaranteeing minimum spacing between neighbors. Improves performance on large datasets; consider disabling for precise entry/exit timing.")
 bool  showTradeStats  = input.bool(true, "Show Trade Stats", group=G_GEN, tooltip="Displays the real-time calibration panel. For calibration only, NOT a substitute for proper backtesting.")
-bool  useWorstCase    = input.bool(false, "Use Worst Case Estimates", group=G_GEN, tooltip="Books ML exits at the close instead of the favourable intrabar extreme. Conservative, and immune to intrabar repainting.")
+bool  useWorstCase    = input.bool(false, "Use Worst Case Estimates", group=G_GEN, tooltip="Off: ML exits are booked at an estimated mid-bar price, (high + low + 2 x open) / 4. On: they are booked at the Source value of the exit bar, as if you waited for the bar to close. A pricing mode for the stats only; it does not change any signal.")
 bool  useRemoteFractals = input.bool(true, "Include Full History (Use Remote Fractals)", group=G_GEN, tooltip="On: searches the OLDEST Max Bars Back bars on the chart, which is what the original open-source model does, so neighbours come from other market regimes. Off: searches the most recent Max Bars Back bars, so neighbours reflect current conditions.")
 
 // ================================
@@ -78,7 +78,7 @@ bool  showBarColors      = input.bool(true, "Show Bar Colors", group=G_DISP, too
 bool  useGradient        = input.bool(true, "Use Confidence Gradient", group=G_DISP, tooltip="Bar and label intensity scale with the vote score, so a unanimous ±k bar is solid and a ±1 bar is faint. Off paints every bar at full strength.")
 bool  showBarPredictions = input.bool(true, "Show Bar Predictions", group=G_DISP, tooltip="Displays the raw prediction score as a numeric label on each bar.")
 bool  labelEntries       = input.bool(true, "Label Entries LONG/SHORT", group=G_DISP, tooltip="Writes the word LONG or SHORT into the entry marker. Removes any ambiguity between entry arrows and the pullback, reversion and exit markers, which are all smaller and unlabeled.")
-bool  alignSignals       = input.bool(false, "Align Signal with Current Bar", group=G_DISP, tooltip="If enabled, pullback/reversion markers plot on the bar that produced them. If disabled, they plot one bar forward, on the bar you could actually act on. Keep disabled for accurate historical analysis.")
+bool  alignSignals       = input.bool(false, "Align Signal with Current Bar", group=G_DISP, tooltip="Moves the first-pullback triangles only. On: they plot on the bar that detected them. Off: they plot one bar earlier. Placement never changes when an alert fires, so when judging timing, a triangle drawn one bar early was not knowable on that bar.")
 bool  useAtrOffset       = input.bool(true, "Use ATR Offset", group=G_DISP, tooltip="Positions prediction labels using ATR so they stay legible regardless of volatility.")
 float barPredOffset      = input.float(0, "Bar Prediction Offset", minval=0, group=G_DISP, tooltip="Manual offset for prediction labels, as a percentage from the bar high or low. Used when ATR offset is disabled.")
 
@@ -259,7 +259,7 @@ bool  useKernelFilter    = input.bool(true, "Trade with Kernel", group=G_KERN, t
 bool  showKernelEstimate = input.bool(true, "Show Kernel Estimate", group=G_KERN, tooltip="Displays the kernel line on the chart.")
 int   h                  = input.int(8, "Lookback Window", minval=3, group=G_KERN, tooltip="Bars used for the kernel calculation. Recommended 3-50.")
 float r                  = input.float(8.0, "Relative Weighting", step=0.25, group=G_KERN, tooltip="Emphasis on recent versus older data. Recommended 0.25-25.")
-int   x                  = input.int(25, "Regression Level", group=G_KERN, tooltip="Bar index at which regression starts. Recommended 2-25.")
+int   x                  = input.int(25, "Regression Level", group=G_KERN, tooltip="How many bars the kernel averages: the latest Regression Level + 2 bars, so 25 uses 27 bars. Recommended 2-25.")
 bool  useKernelSmoothing = input.bool(false, "Enhance Kernel Smoothing", group=G_KERN, tooltip="Crossover-based logic that reduces frequent color flips.")
 int   lag                = input.int(2, "Lag", minval=1, group=G_KERN, tooltip="Delay in crossover detection. Recommended 1-2.")
 
@@ -286,7 +286,7 @@ float revStopMult  = input.float(1.5, "Reversion Stop", minval=0.1, step=0.1, gr
 int   revMaxBars   = input.int(50, "Max Bars", minval=1, group=G_ENV, inline="rstop", tooltip="Bars after which an unresolved fade is closed at market and booked at whatever it is worth.")
 
 bool  useDevDots  = input.bool(false, "Enable Custom Mean Reversion Alerts", group=G_ENV, inline="dev2")
-float devMult     = input.float(2.5, "ATR Multiple", minval=0.1, step=0.1, group=G_ENV, inline="dev2", tooltip="Prints a Deviation Dot, and fires the Price Far Above/Below Kernel alert, when price first moves this many ATR away from the main kernel line.")
+float devMult     = input.float(2.5, "ATR Multiple", minval=0.1, step=0.1, group=G_ENV, inline="dev2", tooltip="Price Far Above/Below Kernel alerts fire when price first moves this many ATR away from the main kernel line, whether or not the dots are enabled. The Enable checkbox only draws the Deviation Dots.")
 
 // ==========================================
 // ==== 📈 First Pullback Detection =========
@@ -772,7 +772,8 @@ bool revExitUp   = showRevExits and revTargetLong
 bool revExitDn   = showRevExits and revTargetShort
 bool revExitStop = showRevExits and revStopped
 
-bool devCond  = useDevDots and math.abs(close - yhat1) >= devMult * envAtr
+// The alerts use only the ATR threshold. Enable Custom Mean Reversion Alerts controls the dots alone.
+bool devCond  = math.abs(close - yhat1) >= devMult * envAtr
 bool devBelow = devCond and not devCond[1] and close < yhat1
 bool devAbove = devCond and not devCond[1] and close > yhat1
 
@@ -880,14 +881,16 @@ bool newDay = ta.change(time(propDayTf)) != 0
 if newDay
     dailyPnl := 0.0
 
-// Book the trade. A live stop fills at the stop price; everything else at the exit rule's price.
+// Book the trade. A live stop fills at the stop price; everything else at the exit rule's price:
+// an estimated mid-bar price by default, or the bar's Source value under Use Worst Case Estimates.
+float midBarPx = (high + low + open + open) / 4
 float bookedPts = 0.0
 bool  booked    = false
 if posDir == 1
     bool liveStop = stopMode == "Live Exit" and stopTouchedLong
     bool normalEx = endLongTrade or startShortTrade
     if liveStop or normalEx
-        float exitP = liveStop ? posStop : (useWorstCase ? close : high)
+        float exitP = liveStop ? posStop : (useWorstCase ? srcInput : midBarPx)
         array.push(tradeRets, (exitP - posEntry) / posEntry)
         array.push(maeArr, (posEntry - posWorst) / posEntry)
         array.push(mlSessArr, posSess)
@@ -901,7 +904,7 @@ else if posDir == -1
     bool liveStopS = stopMode == "Live Exit" and stopTouchedShort
     bool normalExS = endShortTrade or startLongTrade
     if liveStopS or normalExS
-        float exitS = liveStopS ? posStop : (useWorstCase ? close : low)
+        float exitS = liveStopS ? posStop : (useWorstCase ? srcInput : midBarPx)
         array.push(tradeRets, (posEntry - exitS) / posEntry)
         array.push(maeArr, (posWorst - posEntry) / posEntry)
         array.push(mlSessArr, posSess)
@@ -991,7 +994,9 @@ fill(pNearU, pFarU,  color=showEnvelope ? color.new(C_BEAR, 85) : na, title="Upp
 fill(pMid,   pNearD, color=showEnvelope ? color.new(C_BULL, 92) : na, title="Lower Inner Zone")
 fill(pNearD, pFarD,  color=showEnvelope ? color.new(C_BULL, 85) : na, title="Lower Outer Zone")
 
-int sigOffset = alignSignals ? 0 : 1
+// Only the pullback triangles move. Off draws them one bar EARLIER than the bar that detected
+// them, so a triangle can sit on a bar where the signal was not yet knowable.
+int pbOffset = alignSignals ? 0 : -1
 
 // Entry / Exit
 // Both calls take `prediction` unmodified: pred_color() selects the colour from the SIGN, so
@@ -1004,27 +1009,27 @@ plotshape(endLongTrade  and showExits ? high : na, "Stop Buy Cross",  shape.xcro
 plotshape(endShortTrade and showExits ? low  : na, "Stop Sell Cross", shape.xcross, location.absolute, color=C_BEAR, size=size.tiny)
 
 // Continuation
-plotshape(pullbackUp,   "Pullback Up",   shape.triangleup,   location.belowbar, color=C_BULL, size=size.tiny, offset=sigOffset)
-plotshape(pullbackDown, "Pullback Down", shape.triangledown, location.abovebar, color=C_BEAR, size=size.tiny, offset=sigOffset)
+plotshape(pullbackUp,   "Pullback Up",   shape.triangleup,   location.belowbar, color=C_BULL, size=size.tiny, offset=pbOffset)
+plotshape(pullbackDown, "Pullback Down", shape.triangledown, location.abovebar, color=C_BEAR, size=size.tiny, offset=pbOffset)
 
 // Mean reversion: the emoji is the symbol itself, drawn with a transparent shape carrying text.
-plotshape(showMeanReversion and revUpStandard, "Standard Up",   shape.circle, location.belowbar, color=color.new(color.white, 100), text="🔄", textcolor=C_BULL, size=size.tiny, offset=sigOffset)
-plotshape(showMeanReversion and revDnStandard, "Standard Down", shape.circle, location.abovebar, color=color.new(color.white, 100), text="🔄", textcolor=C_BEAR, size=size.tiny, offset=sigOffset)
-plotshape(showMeanReversion and revUpStrong,   "Strong Up",     shape.circle, location.belowbar, color=color.new(color.white, 100), text="⬆",  textcolor=C_BULL, size=size.small, offset=sigOffset)
-plotshape(showMeanReversion and revDnStrong,   "Strong Down",   shape.circle, location.abovebar, color=color.new(color.white, 100), text="⬇",  textcolor=C_BEAR, size=size.small, offset=sigOffset)
+plotshape(showMeanReversion and revUpStandard, "Standard Up",   shape.circle, location.belowbar, color=color.new(color.white, 100), text="🔄", textcolor=C_BULL, size=size.tiny)
+plotshape(showMeanReversion and revDnStandard, "Standard Down", shape.circle, location.abovebar, color=color.new(color.white, 100), text="🔄", textcolor=C_BEAR, size=size.tiny)
+plotshape(showMeanReversion and revUpStrong,   "Strong Up",     shape.circle, location.belowbar, color=color.new(color.white, 100), text="⬆",  textcolor=C_BULL, size=size.small)
+plotshape(showMeanReversion and revDnStrong,   "Strong Down",   shape.circle, location.abovebar, color=color.new(color.white, 100), text="⬇",  textcolor=C_BEAR, size=size.small)
 
 // Reversion target reached (fade hit the midline)
-plotshape(showMeanReversion and revExitUp ? high : na, "Reversion Target Up",   shape.xcross, location.absolute, color=color.new(C_BULL, 40), size=size.tiny, offset=sigOffset)
-plotshape(showMeanReversion and revExitDn ? low  : na, "Reversion Target Down", shape.xcross, location.absolute, color=color.new(C_BEAR, 40), size=size.tiny, offset=sigOffset)
-plotshape(showMeanReversion and revExitStop ? close : na, "Reversion Stopped", shape.xcross, location.absolute, color=color.new(C_NEUTRAL, 20), size=size.tiny, offset=sigOffset)
+plotshape(showMeanReversion and revExitUp ? high : na, "Reversion Target Up",   shape.xcross, location.absolute, color=color.new(C_BULL, 40), size=size.tiny)
+plotshape(showMeanReversion and revExitDn ? low  : na, "Reversion Target Down", shape.xcross, location.absolute, color=color.new(C_BEAR, 40), size=size.tiny)
+plotshape(showMeanReversion and revExitStop ? close : na, "Reversion Stopped", shape.xcross, location.absolute, color=color.new(C_NEUTRAL, 20), size=size.tiny)
 
 // Live stop exits
 plotshape(stopExitLong  ? low  : na, "Stop Exit Long",  shape.xcross, location.absolute, color=C_BEAR, size=size.small)
 plotshape(stopExitShort ? high : na, "Stop Exit Short", shape.xcross, location.absolute, color=C_BEAR, size=size.small)
 
 // Deviation dots
-plotshape(devBelow, "Deviation Dot Below", shape.circle, location.belowbar, color=C_BULL, size=size.tiny, offset=sigOffset)
-plotshape(devAbove, "Deviation Dot Above", shape.circle, location.abovebar, color=C_BEAR, size=size.tiny, offset=sigOffset)
+plotshape(useDevDots and devBelow, "Deviation Dot Below", shape.circle, location.belowbar, color=C_BULL, size=size.tiny)
+plotshape(useDevDots and devAbove, "Deviation Dot Above", shape.circle, location.abovebar, color=C_BEAR, size=size.tiny)
 
 // Vote-score label: bare tinted number, no bubble.
 float atrSpaced = ta.atr(1)
@@ -1091,7 +1096,7 @@ float btRev = switch
     => na
 
 float btPB  = pullbackUp ? 3.0 : pullbackDown ? -3.0 : na
-float btDev = devBelow ? 6.0 : devAbove ? -6.0 : na
+float btDev = useDevDots ? (devBelow ? 6.0 : devAbove ? -6.0 : na) : na
 
 float backTestStream = not na(btML) ? btML : not na(btRev) ? btRev : not na(btPB) ? btPB : btDev
 
@@ -1106,7 +1111,7 @@ plot(btDev,          "Backtest: Deviation",    display=display.none)
 // ==============================
 // Per-trade returns are tracked so the panel can report Profit Factor, Sortino and Sharpe,
 // which the open-source stats helper does not produce.
-// Worst-case exits at the close; otherwise at the favorable intrabar extreme.
+// ML exits are priced at an estimated mid-bar price, or at the Source value under Use Worst Case Estimates.
 
 var table calibTable = table.new(TBL_POS, 2, 37, frame_color=#3A3E47, frame_width=1, border_width=1, border_color=color.new(#3A3E47, 40))
 
