@@ -43,6 +43,9 @@ roc_len = input.int(10, "Rate of change: length", minval = 1, group = g_M)
 rf_len  = input.int(100, "Range filter: length", minval = 2, group = g_M, inline = "f")
 rf_mult = input.float(3.0, "multiplier", minval = 0.1, step = 0.1, group = g_M, inline = "f")
 vw_anc  = input.string("Auto", "VWAP starts each", options = ["Auto", "Day", "Week", "Month", "Year"], group = g_M, tooltip = "Auto: day on intraday charts, month on daily charts, year above that.")
+sh_vw   = input.bool(false, "Draw VWAP on the main chart", group = g_M, inline = "v")
+c_vw    = input.color(#2962ff, "", group = g_M, inline = "v")
+w_vw    = input.int(1, "Width", minval = 1, maxval = 5, group = g_M, inline = "v", tooltip = "Restarts with the setting above. Needs a market with volume.")
 
 var g_H = "Higher timeframe direction"
 sh_htf  = input.bool(true, "Show strip", group = g_H)
@@ -190,7 +193,7 @@ p_s = plot(sig, "TMO signal", color.new(dir_col(gap), build ? 30 : 65), 1)
 fill(p_m, p_s, color.new(dir_col(gap), build ? 30 : 70), "Ribbon")
 
 color sq_col = sq == 3 ? c_s3 : sq == 2 ? c_s2 : sq == 1 ? c_s1 : c_none
-plot(sh_dots ? 115 : na, "Squeeze dots", sq_col, 2, plot.style_circles)
+plot(sh_dots ? 115 : na, "Squeeze dots", sq_col, 2, plot.style_circles, display = display.pane)
 if sh_rel and mark
     label.new(bar_index, 120, "◆\n" + str.tostring(lasted), style = label.style_label_down, color = #00000000, textcolor = color.gray,
          size = size.tiny, text_font_family = font.family_monospace, tooltip = "Squeeze ended after " + str.tostring(lasted) + " bars")
@@ -201,8 +204,11 @@ color ms_col = switch ms_pick
     "Range filter"    => dir_col(rfd)
     "VWAP"            => na(vw_d) ? c_none : dir_col(vw_d)
     => color(na)
-plot(ms_pick != "None" ? -115 : na, "Extra measure", ms_col, 5, plot.style_linebr)
-plot(sh_htf ? -145 : na, "Higher timeframe direction", h_dir == 0 ? c_none : dir_col(h_dir), 5, plot.style_linebr)
+plot(ms_pick != "None" ? -115 : na, "Extra measure", ms_col, 5, plot.style_linebr, display = display.pane)
+plot(sh_htf ? -145 : na, "Higher timeframe direction", h_dir == 0 ? c_none : dir_col(h_dir), 5, plot.style_linebr, display = display.pane)
+
+// No line between the end of one VWAP and the start of the next
+plot(sh_vw and has_vol ? vwap : na, "VWAP", new_anc ? color(na) : c_vw, w_vw, force_overlay = true)
 
 // ===================================================================================================================
 // Tables
