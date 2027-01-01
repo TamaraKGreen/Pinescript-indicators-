@@ -151,6 +151,10 @@ The statistics tables in `Levels, pivots and VWAP/Daily Floor Pivots.txt` are wr
 `research/pivots/indicator_tables.py` in the research repo (`python3 research/pivots/indicator_tables.py "<path to
 Daily Floor Pivots.txt>"`). It replaces everything from the `TABLE 1` banner to the end of the file.
 
+The historic numbers in `Levels, pivots and VWAP/Session and HTF Key Levels.txt` are the `h_...` arrays printed by
+`research/stats/key_levels_tables.py` in the research repo, from its session direction and level hits studies (NQ, June
+2010 to 9 Dec 2026). Paste them in after a re-run. The live numbers are counted on the chart.
+
 `Time-based ranges and hourly/Forming Range Odds.txt` is written by `research/ranges/break_context/build_pine_forming.py`
 from the forming-range study (research README section 16). For the range forming now (15m, 30m, 1h, 4h, IB, RTH,
 Asia, London, overnight or daily), at the ¼, ½ and ¾ checkpoints, it shows how often the near side, the far side,
