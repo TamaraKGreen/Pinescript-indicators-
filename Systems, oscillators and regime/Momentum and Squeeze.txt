@@ -61,7 +61,7 @@ tf_4    = input.timeframe("1D", "", group = g_C, inline = "2")
 tf_on5  = input.bool(true, "", group = g_C, inline = "3")
 tf_5    = input.timeframe("1W", "", group = g_C, inline = "3")
 tf_on6  = input.bool(true, "", group = g_C, inline = "3")
-tf_6    = input.timeframe("1M", "", group = g_C, inline = "3", tooltip = "Timeframes below the chart's are left out.")
+tf_6    = input.timeframe("1M", "", group = g_C, inline = "3", tooltip = "The chart's own timeframe is always the first row. Timeframes below it are left out.")
 
 var g_D = "Display"
 c_up    = input.color(#089981, "Up", group = g_D, inline = "c")
@@ -70,10 +70,11 @@ c_vol   = input.color(#2962ff, "Volume", group = g_D, inline = "c")
 c_s1    = input.color(#f7c948, "Squeeze: wide", group = g_D, inline = "s")
 c_s2    = input.color(#f57c00, "normal", group = g_D, inline = "s")
 c_s3    = input.color(#b71c1c, "tight", group = g_D, inline = "s")
+t_where = input.string("Main chart", "Show tables on", options = ["Main chart", "Indicator pane"], group = g_D)
 sh_st   = input.bool(true, "Status table", group = g_D, inline = "t1")
-st_pos  = input.string("Bottom left", "", options = ["Top left", "Top center", "Top right", "Middle left", "Middle right", "Bottom left", "Bottom center", "Bottom right"], group = g_D, inline = "t1")
+st_pos  = input.string("Bottom right", "", options = ["Top left", "Top center", "Top right", "Middle left", "Middle right", "Bottom left", "Bottom center", "Bottom right"], group = g_D, inline = "t1")
 sh_ct   = input.bool(true, "Continuity table", group = g_D, inline = "t2")
-ct_pos  = input.string("Middle right", "", options = ["Top left", "Top center", "Top right", "Middle left", "Middle right", "Bottom left", "Bottom center", "Bottom right"], group = g_D, inline = "t2")
+ct_pos  = input.string("Top right", "", options = ["Top left", "Top center", "Top right", "Middle left", "Middle right", "Bottom left", "Bottom center", "Bottom right"], group = g_D, inline = "t2")
 t_theme = input.string("Light", "Table theme", options = ["Light", "Dark"], group = g_D)
 t_size  = input.string("Tiny", "Table text size", options = ["Tiny", "Small", "Normal"], group = g_D)
 
@@ -236,16 +237,22 @@ dir_txt(float d) => d > 0 ? "▲ Up" : d < 0 ? "▼ Down" : "-"
 dir_tc(float d)  => d > 0 ? t_up : d < 0 ? t_dn : t_mt
 sq_txt(int q)    => q == 3 ? "Tight" : q == 2 ? "Normal" : q == 1 ? "Wide" : "-"
 
-var table t_st = table.new(table_pos(st_pos), 2, 7, border_width = 1, border_color = t_bd)
-var table t_ct = table.new(table_pos(ct_pos), 4, 8, border_width = 1, border_color = t_bd)
+new_table(string pos, int cols, int rows) =>
+    if t_where == "Main chart"
+        table.new(table_pos(pos), cols, rows, border_width = 1, border_color = t_bd, force_overlay = true)
+    else
+        table.new(table_pos(pos), cols, rows, border_width = 1, border_color = t_bd)
+var table t_st = new_table(st_pos, 2, 7)
+var table t_ct = new_table(ct_pos, 4, 9)
 
 st_row(int r, string name, string txt, color tc, string tip = "") =>
     cell(t_st, 0, r, name, t_tx, t_hd, tip)
     cell(t_st, 1, r, txt, tc, t_bg)
 
+above(string tf) => timeframe.in_seconds(tf) > chart_s
+
 // One timeframe. Returns [shown, candle direction, momentum direction]
-ct_row(int r, bool on, string tf, float o, float m, float s, int q) =>
-    bool show = on and up_to(tf)
+ct_row(int r, bool show, string tf, float o, float m, float s, int q) =>
     float dc = math.sign(close - o)
     float dm = math.sign(m - s)
     if show
@@ -281,21 +288,22 @@ if barstate.islast
     if sh_ct
         cell(t_ct, 0, 0, "TF", t_tx, t_hd)
         cell(t_ct, 1, 0, "Candle", t_tx, t_hd, "Price now against the open of that timeframe's current candle. Moves with price.")
-        cell(t_ct, 2, 0, "Momentum", t_tx, t_hd, "TMO against its signal line on that timeframe's last closed bar. Does not repaint.")
-        cell(t_ct, 3, 0, "Squeeze", t_tx, t_hd, "On that timeframe's last closed bar.")
+        cell(t_ct, 2, 0, "Momentum", t_tx, t_hd, "TMO against its signal line on that timeframe's last closed bar, which does not repaint. The first row is this chart, live like the ribbon.")
+        cell(t_ct, 3, 0, "Squeeze", t_tx, t_hd, "On that timeframe's last closed bar. The first row is this chart, live.")
         int n = 0
         int cu = 0
         int cd = 0
         int mu = 0
         int md = 0
-        for i = 1 to 6
+        for i = 0 to 6
             [k, dc, dm] = switch i
-                1 => ct_row(n + 1, tf_on1, tf_1, o1, m1, s1, q1)
-                2 => ct_row(n + 1, tf_on2, tf_2, o2, m2, s2, q2)
-                3 => ct_row(n + 1, tf_on3, tf_3, o3, m3, s3, q3)
-                4 => ct_row(n + 1, tf_on4, tf_4, o4, m4, s4, q4)
-                5 => ct_row(n + 1, tf_on5, tf_5, o5, m5, s5, q5)
-                => ct_row(n + 1, tf_on6, tf_6, o6, m6, s6, q6)
+                0 => ct_row(1, true, timeframe.period, open, mom, sig, sq)
+                1 => ct_row(n + 1, tf_on1 and above(tf_1), tf_1, o1, m1, s1, q1)
+                2 => ct_row(n + 1, tf_on2 and above(tf_2), tf_2, o2, m2, s2, q2)
+                3 => ct_row(n + 1, tf_on3 and above(tf_3), tf_3, o3, m3, s3, q3)
+                4 => ct_row(n + 1, tf_on4 and above(tf_4), tf_4, o4, m4, s4, q4)
+                5 => ct_row(n + 1, tf_on5 and above(tf_5), tf_5, o5, m5, s5, q5)
+                => ct_row(n + 1, tf_on6 and above(tf_6), tf_6, o6, m6, s6, q6)
             if k == 1
                 n  += 1
                 cu += dc > 0 ? 1 : 0
