@@ -71,6 +71,7 @@ st_dir  = input.bool(true, "Direction table", group = g_T, inline = "t1")
 st_dpos = input.string("Bottom left", "", options = ["Top left", "Top center", "Top right", "Middle left", "Middle right", "Bottom left", "Bottom center", "Bottom right"], group = g_T, inline = "t1")
 st_lvl  = input.bool(true, "Levels table", group = g_T, inline = "t2")
 st_lpos = input.string("Bottom center", "", options = ["Top left", "Top center", "Top right", "Middle left", "Middle right", "Bottom left", "Bottom center", "Bottom right"], group = g_T, inline = "t2")
+st_thm  = input.string("Light", "Table theme", options = ["Light", "Dark"], group = g_T)
 st_size = input.string("Tiny", "Table text size", options = ["Tiny", "Small", "Normal"], group = g_T)
 
 // ===================================================================================================================
@@ -484,11 +485,17 @@ table_pos(string s) =>
 bool   sh_h  = st_mode == "Both" or st_mode == "Historic only"
 bool   sh_v  = st_mode == "Both" or st_mode == "Live only"
 string tsize = st_size == "Tiny" ? size.tiny : st_size == "Small" ? size.small : size.normal
-color  c_bg  = color.new(#131722, 10)
-color  c_hd  = color.new(#2a2e39, 0)
-color  c_tx  = #d1d4dc
+bool   light = st_thm == "Light"
+color  c_bg  = light ? #ffffff : #131722      // background, header, border, today's rows
+color  c_hd  = light ? #e0e3eb : #2a2e39
+color  c_bd  = light ? #b2b5be : #363a45
+color  c_td  = light ? #bbd9fb : #143a87
+color  c_tx  = light ? #131722 : #d1d4dc      // text, muted text, historic numbers that stand out, live numbers
+color  c_mt  = light ? #6a6d78 : #9598a1
+color  c_mk  = light ? #c2410c : #ffeb3b
+color  c_lv  = light ? #0b5cad : #00bcd4
 
-cell(table t, int c, int row, string txt, color tc = #d1d4dc, color bg = #131722, string tip = "") =>
+cell(table t, int c, int row, string txt, color tc, color bg, string tip = "") =>
     t.cell(c, row, txt, text_color = tc, bgcolor = bg, text_size = tsize, text_font_family = font.family_monospace,
          text_halign = c == 0 ? text.align_left : text.align_center, tooltip = tip)
 
@@ -496,11 +503,11 @@ cell(table t, int c, int row, string txt, color tc = #d1d4dc, color bg = #131722
 pair_cells(table t, int c, int row, int hist, int k, int n, bool mark = false) =>
     int col = c
     if sh_h
-        cell(t, col, row, hist < 0 ? "-" : str.tostring(hist) + "%", mark ? color.yellow : c_tx)
+        cell(t, col, row, hist < 0 ? "-" : str.tostring(hist) + "%", mark ? c_mk : c_tx, c_bg)
         col += 1
     if sh_v
         cell(t, col, row, n == 0 or hist < 0 ? "-" : str.tostring(math.round(100.0 * k / n)) + "% (" + str.tostring(n) + ")",
-             n < 30 ? color.gray : color.aqua)
+             n < 30 ? c_mt : c_lv, c_bg)
         col += 1
     col
 
@@ -515,7 +522,7 @@ head_cells(table t, int c, int row, string name) =>
     col
 
 section(table t, int row, string txt, int cols) =>
-    cell(t, 0, row, txt, color.gray, c_hd)
+    cell(t, 0, row, txt, c_mt, c_hd)
     for c = 1 to cols - 1
         cell(t, c, row, "", c_tx, c_hd)
 
@@ -525,8 +532,8 @@ var d_names = array.from("All days", "Above PD pocket", "Inside PD pocket", "Bel
      "Below Asia & London")
 var l_names = array.from("PDH", "PDL", "PWH", "PWL", "PD GP 50%", "PW GP 50%", "Asia H", "Asia L", "London H", "London L",
      "Midnight Open", "IB H", "IB L", "IB 50%", "NY AM H", "NY AM L", "PDH", "PDL", "PWH", "PWL", "PWH", "PWL")
-var table t_dir = table.new(table_pos(st_dpos), 7, 19, border_width = 1, border_color = #363a45)
-var table t_lvl = table.new(table_pos(st_lpos), 5, 38, border_width = 1, border_color = #363a45)
+var table t_dir = table.new(table_pos(st_dpos), 7, 19, border_width = 1, border_color = c_bd)
+var table t_lvl = table.new(table_pos(st_lpos), 5, 38, border_width = 1, border_color = c_bd)
 
 int per = (sh_h ? 1 : 0) + (sh_v ? 1 : 0)
 if barstate.isfirst and per > 0
@@ -540,17 +547,17 @@ if barstate.islast and per > 0
     if st_dir
         // Rows that apply today, from the 09:30 open
         today = rt_t >= d_start ? array.from(pocket_row(o_rt, pdh, pdl, 1), pocket_row(o_rt, pwh, pwl, 4), rel_row(), loc_row(o_rt)) : array.new<int>()
-        cell(t_dir, 0, 0, "% bullish by open", c_tx, c_hd, "Close above open. NY AM is judged at its 08:00 open, IB and RTH at 09:30. Highlighted rows apply to today's 09:30 open. Yellow = differs clearly from the other days in the study.")
+        cell(t_dir, 0, 0, "% bullish by open", c_tx, c_hd, "Close above open. NY AM is judged at its 08:00 open, IB and RTH at 09:30. Highlighted rows apply to today's 09:30 open. Orange (yellow in the dark theme) = differs clearly from the other days in the study.")
         int c1 = head_cells(t_dir, 1, 0, "IB")
         int c2 = head_cells(t_dir, c1, 0, "NY AM")
         head_cells(t_dir, c2, 0, "RTH")
         for i = 0 to 15
             bool on = today.includes(i)
-            cell(t_dir, 0, i + 1, d_names.get(i), on ? color.white : c_tx, on ? color.new(color.blue, 40) : c_bg)
+            cell(t_dir, 0, i + 1, d_names.get(i), c_tx, on ? c_td : c_bg)
             pair_cells(t_dir, 1, i + 1, h_ib.get(i), d_k.get(i), d_n.get(i), i == 15)
             pair_cells(t_dir, c1, i + 1, h_am.get(i), d_k.get(16 + i), d_n.get(16 + i))
             pair_cells(t_dir, c2, i + 1, h_rth.get(i), d_k.get(32 + i), d_n.get(32 + i))
-        cell(t_dir, 0, 17, src, color.gray, c_hd)
+        cell(t_dir, 0, 17, src, c_mt, c_hd)
     if st_lvl
         int cols = 1 + 2 * per
         cell(t_lvl, 0, 0, "RTH 09:30-16:00", c_tx, c_hd, "Hit: traded at the level in RTH (IB levels from 10:30, NY AM levels from 12:00). Above: of the days it was hit, how often the 16:00 close was above the level.")
@@ -580,4 +587,4 @@ if barstate.islast and per > 0
         cell(t_lvl, 0, row + 5, "Midnight from below: rejects", c_tx, c_bg, "The 5-minute candle that hits the midnight open closes back at or below it. A random level: 50%. Live needs a 1m or 5m chart.")
         for i = 0 to 2
             pair_cells(t_lvl, 1, row + 3 + i, h_aft.get(i), a_k.get(i), a_n.get(i), true)
-        cell(t_lvl, 0, row + 6, src, color.gray, c_hd)
+        cell(t_lvl, 0, row + 6, src, c_mt, c_hd)
