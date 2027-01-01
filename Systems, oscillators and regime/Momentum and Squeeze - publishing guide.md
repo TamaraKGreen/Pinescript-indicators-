@@ -89,8 +89,6 @@ The first row is always your chart's own timeframe. The rows below are higher ti
 - Squeeze: the squeeze level on that timeframe.
 - All: how many timeframes are up and how many are down.
 
-Hover over a row name in the status table, or a column heading in the continuity table, for a short explanation.
-
 
 HOW TO USE IT
 
