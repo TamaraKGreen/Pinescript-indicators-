@@ -70,6 +70,9 @@ c_vol   = input.color(#2962ff, "Volume", group = g_D, inline = "c")
 c_s1    = input.color(#f7c948, "Squeeze: wide", group = g_D, inline = "s")
 c_s2    = input.color(#f57c00, "normal", group = g_D, inline = "s")
 c_s3    = input.color(#b71c1c, "tight", group = g_D, inline = "s")
+sh_sl   = input.bool(true, "Strip labels", group = g_D, inline = "l")
+sl_size = input.string("Small", "", options = ["Tiny", "Small", "Normal", "Large"], group = g_D, inline = "l")
+sl_col  = input.color(#000000, "", group = g_D, inline = "l", tooltip = "Names of the two strips under the ribbon. Pick a light color on a dark chart.")
 t_where = input.string("Main chart", "Show tables on", options = ["Main chart", "Indicator pane"], group = g_D)
 sh_st   = input.bool(true, "Status table", group = g_D, inline = "t1")
 st_pos  = input.string("Bottom right", "", options = ["Top left", "Top center", "Top right", "Middle left", "Middle right", "Bottom left", "Bottom center", "Bottom right"], group = g_D, inline = "t1")
@@ -199,7 +202,7 @@ color ms_col = switch ms_pick
     "VWAP"            => na(vw_d) ? c_none : dir_col(vw_d)
     => color(na)
 plot(ms_pick != "None" ? -115 : na, "Extra measure", ms_col, 5, plot.style_linebr)
-plot(sh_htf ? -135 : na, "Higher timeframe direction", h_dir == 0 ? c_none : dir_col(h_dir), 5, plot.style_linebr)
+plot(sh_htf ? -145 : na, "Higher timeframe direction", h_dir == 0 ? c_none : dir_col(h_dir), 5, plot.style_linebr)
 
 // ===================================================================================================================
 // Tables
@@ -318,10 +321,11 @@ if barstate.islast
 // Name the strips
 var label l_ms = na
 var label l_h  = na
+string sl_sz = sl_size == "Tiny" ? size.tiny : sl_size == "Small" ? size.small : sl_size == "Normal" ? size.normal : size.large
 if barstate.islast
     label.delete(l_ms)
     label.delete(l_h)
-    if ms_pick != "None"
-        l_ms := label.new(bar_index + 1, -115, ms_pick, style = label.style_label_left, color = #00000000, textcolor = color.gray, size = size.tiny, text_font_family = font.family_monospace)
-    if sh_htf
-        l_h := label.new(bar_index + 1, -135, tf_name(tf_h) + " direction", style = label.style_label_left, color = #00000000, textcolor = color.gray, size = size.tiny, text_font_family = font.family_monospace)
+    if sh_sl and ms_pick != "None"
+        l_ms := label.new(bar_index + 1, -115, ms_pick, style = label.style_label_left, color = #00000000, textcolor = sl_col, size = sl_sz, text_font_family = font.family_monospace)
+    if sh_sl and sh_htf
+        l_h := label.new(bar_index + 1, -145, tf_name(tf_h) + " direction", style = label.style_label_left, color = #00000000, textcolor = sl_col, size = sl_sz, text_font_family = font.family_monospace)
