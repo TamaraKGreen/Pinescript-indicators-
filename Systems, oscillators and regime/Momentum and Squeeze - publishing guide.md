@@ -70,6 +70,9 @@ The lower line. It shows momentum direction on a higher timeframe, using that ti
 7. VWAP
 Drawn on the main chart. By default it restarts each day on intraday charts, each month on daily charts and each year on higher timeframes.
 
+8. Range filter line
+Optional, and off by default. Turn it on under "Extra measure" in the settings to draw it on the main chart. The line follows price only when price moves further than the filter's range, and stays flat the rest of the time. The range is a smoothed average of the change from one bar to the next, multiplied by 3 by default.
+
 
 THE TABLES
 
@@ -105,7 +108,7 @@ SETTINGS
 
 - Ribbon: length, smoothing, signal length, and the position of the dotted lines.
 - Squeeze: length, Bollinger and Keltner multipliers, release markers, and histogram height.
-- Extra measure: which one the strip shows, whether the status table lists all four, their lengths, and the VWAP restart period, colour and width.
+- Extra measure: which one the strip shows, whether the status table lists all four, their lengths, the VWAP restart period, and the colour and width of the VWAP and range filter lines.
 - Higher timeframe direction: automatic or your own choice.
 - Timeframe continuity: up to six timeframes.
 - Display: colours, strip labels, table positions, table text size, light or dark tables, and whether the tables sit on the main chart or in the indicator pane.
@@ -115,7 +118,7 @@ On a dark chart, change the strip label colour, as it is black by default.
 
 REPAINTING
 
-- On the current bar, the ribbon, histogram, squeeze dots, VWAP and most table values move with price until the bar closes.
+- On the current bar, the ribbon, histogram, squeeze dots, VWAP, range filter and most table values move with price until the bar closes.
 - Relative volume updates only when a bar closes, and squeeze release markers appear only on closed bars.
 - Higher timeframe momentum and squeeze come from the last closed bar of that timeframe. They do not repaint, but they do lag.
 - The Candle column compares the live price with the current candle's open, so it changes as price moves.
