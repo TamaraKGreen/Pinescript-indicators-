@@ -239,7 +239,7 @@ var h_rth = array.from(54, 53, 58, 54, 55, 53, 53, 54, 52, 55, 55, 51, 46, 54, 5
 var h_hit = array.from(44, 35, 24, 16, 51, 25, 67, 63, 70, 66, 69, 63, 55, 72, 46, 37, 57, 44, 29, 19, 62, 41)
 var h_cls = array.from(54, 53, 56, 52, 55, 54, 53, 54, 53, 54, 53, 55, 52, 55, 55, 51, 54, 55, 57, 54, 60, 55)
 // Either / both hit: RTH day, full day, full week
-var h_eth = array.from(72, 89, 91)
+var h_eth = array.from(72, 88, 91)
 var h_bth = array.from(7, 13, 12)
 var h_aft = array.from(60, 46, 55)
 
