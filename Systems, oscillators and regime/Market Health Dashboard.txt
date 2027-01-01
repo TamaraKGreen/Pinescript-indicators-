@@ -12,6 +12,7 @@ indicator("Market Health Dashboard", shorttitle = "Market Health", overlay = tru
 // - Health score: the average rank of the scored rows, turned so that higher = a healthier backdrop for the market.
 //   Put/call and volatility indices are shown as context and not scored.
 // - Intraday internals (NQ and ES, cash session 09:30-16:00 New York): TICK, up-down volume, advance-decline, TRIN.
+// Layout: Full (every column), Compact (value, middle change, read) or Score only (score, backdrop, divergence).
 // All values describe conditions; none of them is a signal to buy or sell.
 
 // ===================================================================================================================
@@ -40,6 +41,8 @@ tk_bias = input.int(100, "TICK average for a buyer / seller lean", minval = 10, 
 tr_mins = input.int(30, "Trend window (minutes)", minval = 5, maxval = 120, group = g_I)
 
 var g_T = "3 · Table"
+layout  = input.string("Full", "Layout", options = ["Full", "Compact", "Score only"], group = g_T,
+     tooltip = "Full: every column and section. Compact: metric, value, the middle change column and the read, with the score in the header. Score only: the health score, backdrop and any divergence warning.")
 tab_pos = input.string("Top Right", "Position", options = ["Top Right", "Middle Right", "Bottom Right", "Top Left", "Middle Left", "Bottom Left", "Top Center", "Bottom Center"], group = g_T)
 tab_sz  = input.string("Small", "Text size", options = ["Tiny", "Small", "Normal", "Large"], group = g_T)
 theme   = input.string("White", "Theme", options = ["White", "Dark"], group = g_T)
@@ -335,15 +338,18 @@ tpos = tab_pos == "Top Left" ? position.top_left : tab_pos == "Middle Left" ? po
      tab_pos == "Bottom Center" ? position.bottom_center : position.top_right
 
 var table tb = na
+isFull = layout == "Full"
+isComp = layout == "Compact"
+nc = isFull ? 7 : isComp ? 4 : 2
 
 f_c(int col, int row, string txt, color tc, color bg, string ha) =>
     table.cell(tb, col, row, txt, text_color = tc, bgcolor = bg, text_size = tsz, text_halign = ha, text_font_family = font.family_monospace)
 
 f_wide(int row, string txt, color tc, color bg) =>
     f_c(0, row, txt, tc, bg, text.align_left)
-    for j = 1 to 6
+    for j = 1 to nc - 1
         f_c(j, row, "", tc, bg, text.align_left)
-    table.merge_cells(tb, 0, row, 6, row)
+    table.merge_cells(tb, 0, row, nc - 1, row)
 
 f_vol(float v) =>
     a = math.abs(v)
@@ -378,16 +384,23 @@ f_line(int row, string nm, int fm, int orr, bool cg, float x, float xa, float xb
     [w, wc] = f_read(orr, op, pl)
     p = cg ? pc : pl
     bg = row % 2 == 0 ? c_bg : c_card
-    f_c(0, row, nm, c_txt, bg, text.align_left)
-    f_c(1, row, f_fmt(x, fm, false), c_txt, bg, text.align_right)
     d1 = x - xa
     d2 = x - xb
     d3 = x - xc
-    f_c(2, row, f_fmt(d1, fm, true), na(d1) or d1 == 0 or orr >= 2 ? c_dim : (d1 > 0) == (orr == 1) ? c_up : c_dn, bg, text.align_right)
-    f_c(3, row, f_fmt(d2, fm, true), na(d2) or d2 == 0 or orr >= 2 ? c_dim : (d2 > 0) == (orr == 1) ? c_up : c_dn, bg, text.align_right)
-    f_c(4, row, f_fmt(d3, fm, true), na(d3) or d3 == 0 or orr >= 2 ? c_dim : (d3 > 0) == (orr == 1) ? c_up : c_dn, bg, text.align_right)
-    f_c(5, row, na(p) ? "—" : str.tostring(p, "0") + (cg ? "*" : ""), c_txt, bg, text.align_right)
-    f_c(6, row, w, wc, bg, text.align_left)
+    k1 = na(d1) or d1 == 0 or orr >= 2 ? c_dim : (d1 > 0) == (orr == 1) ? c_up : c_dn
+    k2 = na(d2) or d2 == 0 or orr >= 2 ? c_dim : (d2 > 0) == (orr == 1) ? c_up : c_dn
+    k3 = na(d3) or d3 == 0 or orr >= 2 ? c_dim : (d3 > 0) == (orr == 1) ? c_up : c_dn
+    f_c(0, row, nm, c_txt, bg, text.align_left)
+    f_c(1, row, f_fmt(x, fm, false), c_txt, bg, text.align_right)
+    if isComp
+        f_c(2, row, f_fmt(d2, fm, true), k2, bg, text.align_right)
+        f_c(3, row, w, wc, bg, text.align_left)
+    else
+        f_c(2, row, f_fmt(d1, fm, true), k1, bg, text.align_right)
+        f_c(3, row, f_fmt(d2, fm, true), k2, bg, text.align_right)
+        f_c(4, row, f_fmt(d3, fm, true), k3, bg, text.align_right)
+        f_c(5, row, na(p) ? "—" : str.tostring(p, "0") + (cg ? "*" : ""), c_txt, bg, text.align_right)
+        f_c(6, row, w, wc, bg, text.align_left)
 
 f_pct(float a, float b) =>
     na(a) or na(b) or b == 0 ? "—" : (a >= b ? "+" : "") + str.tostring((a / b - 1) * 100, "0.0") + "%"
@@ -401,24 +414,28 @@ f_sc(string sy, int orr, bool cg, float pl, float pl2, float pc, float pc2) =>
     ob = sy == "" ? na : f_orank(orr, cg, pl2, pc2)
     [o, ob]
 
+// one intraday row: full layout = now / high / low / trend / session / read, compact = now / session / read
+f_irow(int r, string nm, string vNow, string vHi, string vLo, string vTr, color kTr, string vSes, string rd, color kRd, color bg) =>
+    f_c(0, r, nm, c_txt, bg, text.align_left)
+    f_c(1, r, vNow, c_txt, bg, text.align_right)
+    if isFull
+        f_c(2, r, vHi, c_txt, bg, text.align_right)
+        f_c(3, r, vLo, c_txt, bg, text.align_right)
+        f_c(4, r, vTr, kTr, bg, text.align_right)
+        f_c(5, r, vSes, c_txt, bg, text.align_right)
+        f_c(6, r, rd, kRd, bg, text.align_left)
+    else
+        f_c(2, r, vSes != "" ? vSes : vTr, vSes != "" ? c_txt : kTr, bg, text.align_right)
+        f_c(3, r, rd, kRd, bg, text.align_left)
+
 if barstate.islast
     if not na(tb)
         table.delete(tb)
-    tb := table.new(tpos, 7, 30, bgcolor = c_bg, border_color = c_brd, border_width = 1, frame_color = c_brd, frame_width = 1)
+    tb := table.new(tpos, nc, 30, bgcolor = c_bg, border_color = c_brd, border_width = 1, frame_color = c_brd, frame_width = 1)
     mName = A == "NQ" ? "NASDAQ-100 (NQ)" : A == "ES" ? "S&P 500 (ES)" : A == "GOLD" ? "GOLD" : "CRUDE OIL"
-    int r = 0
-    f_c(0, r, "MARKET HEALTH · " + mName, c_txt, c_bg, text.align_left)
-    for j = 1 to 5
-        f_c(j, r, "", c_txt, c_bg, text.align_left)
-    table.merge_cells(tb, 0, r, 5, r)
-    f_c(6, r, "daily · " + str.format_time(pT, "dd MMM", "America/New_York"), c_dim, c_bg, text.align_right)
-    r += 1
-    if t_price
-        f_wide(r, syminfo.ticker + " " + str.tostring(close, format.mintick) + " · " + str.tostring(c1) + "D " + f_pct(pNow, pA) + " · " + str.tostring(c2) + "D " + f_pct(pNow, pB) +
-             " · " + str.tostring(c3) + "D " + f_pct(pNow, pC_) + " · vs 50d avg " + f_pct(pNow, pS50) + " · vs 200d avg " + f_pct(pNow, pS200), c_txt, c_card)
-        r += 1
+    mShort = A == "NQ" ? "NQ" : A == "ES" ? "ES" : A == "GOLD" ? "GOLD" : "OIL"
 
-    // score
+    // ---- score ----
     [q0, qb0] = f_sc(s0, o0, g0, l0, l0b, k0, k0b)
     [q1, qb1] = f_sc(s1, o1, g1, l1, l1b, k1, k1b)
     [q2, qb2] = f_sc(s2, o2, g2, l2, l2b, k2, k2b)
@@ -446,11 +463,49 @@ if barstate.islast
     score = n > 0 ? sum / n : na
     scoreB = nb > 0 ? sumb / nb : na
     dS = score - scoreB
+    lvl = na(score) ? "NO DATA" : score >= 60 ? "HEALTHY" : score > 40 ? "MIXED" : "WEAK"
+    trd = na(dS) ? "" : dS >= 5 ? "improving" : dS <= -5 ? "deteriorating" : "steady"
+    bck = na(score) ? "—" : score >= 60 ? "supportive" : score > 40 ? "neutral" : "a headwind"
+    scol = na(score) ? c_dim : score >= 60 ? c_up : score > 40 ? c_amb : c_dn
+    scTxt = (na(score) ? "—" : str.tostring(score, "0")) + "/100 · " + lvl
+    trTxt = trd == "" ? "" : trd + " (" + (dS >= 0 ? "+" : "") + str.tostring(dS, "0") + " in " + str.tostring(c2) + "D)"
+    pCh = na(pB) or pB == 0 ? na : pNow / pB - 1
+    divTxt = na(pCh) or na(dS) ? "" : pCh > 0 and dS <= -5 ? "⚠ Divergence: price up over " + str.tostring(c2) + "D while health fell" :
+         pCh < 0 and dS >= 5 ? "⚠ Divergence: price down over " + str.tostring(c2) + "D while health improved" : ""
 
-    if t_htf
-        hd = array.from("METRIC", "VALUE", str.tostring(c1) + "D", str.tostring(c2) + "D", str.tostring(c3) + "D", "1Y RANK", "READ")
-        for j = 0 to 6
-            f_c(j, r, array.get(hd, j), c_dim, c_bg, j == 0 or j == 6 ? text.align_left : text.align_right)
+    // ---- header ----
+    int r = 0
+    if isFull
+        f_c(0, r, "MARKET HEALTH · " + mName, c_txt, c_bg, text.align_left)
+        for j = 1 to 5
+            f_c(j, r, "", c_txt, c_bg, text.align_left)
+        table.merge_cells(tb, 0, r, 5, r)
+        f_c(6, r, "daily · " + str.format_time(pT, "dd MMM", "America/New_York"), c_dim, c_bg, text.align_right)
+        r += 1
+        if t_price
+            f_wide(r, syminfo.ticker + " " + str.tostring(close, format.mintick) + " · " + str.tostring(c1) + "D " + f_pct(pNow, pA) + " · " + str.tostring(c2) + "D " + f_pct(pNow, pB) +
+                 " · " + str.tostring(c3) + "D " + f_pct(pNow, pC_) + " · vs 50d avg " + f_pct(pNow, pS50) + " · vs 200d avg " + f_pct(pNow, pS200), c_txt, c_card)
+            r += 1
+    else
+        f_c(0, r, (isComp ? "MARKET HEALTH · " : "") + mShort + (isComp ? "" : " HEALTH"), c_txt, c_bg, text.align_left)
+        if nc > 2
+            for j = 1 to nc - 2
+                f_c(j, r, "", c_txt, c_bg, text.align_left)
+            table.merge_cells(tb, 0, r, nc - 2, r)
+        f_c(nc - 1, r, scTxt, scol, c_bg, text.align_right)
+        r += 1
+        f_wide(r, "Backdrop: " + bck + (trTxt == "" ? "" : " · " + trTxt), scol, c_card)
+        r += 1
+        if divTxt != ""
+            f_wide(r, divTxt, c_amb, c_bg)
+            r += 1
+
+    // ---- higher-timeframe rows ----
+    if t_htf and layout != "Score only"
+        hd = isFull ? array.from("METRIC", "VALUE", str.tostring(c1) + "D", str.tostring(c2) + "D", str.tostring(c3) + "D", "1Y RANK", "READ") :
+             array.from("METRIC", "VALUE", str.tostring(c2) + "D", "READ")
+        for j = 0 to nc - 1
+            f_c(j, r, array.get(hd, j), c_dim, c_bg, j == 0 or j == nc - 1 ? text.align_left : text.align_right)
         r += 1
         if s0 != ""
             f_line(r, n0, f0, o0, g0, x0, x0a, x0b, x0c, l0, k0)
@@ -480,76 +535,46 @@ if barstate.islast
             f_line(r, n8, f8, o8, g8, x8, x8a, x8b, x8c, l8, k8)
             r += 1
 
-    if t_score
-        lvl = na(score) ? "NO DATA" : score >= 60 ? "HEALTHY" : score > 40 ? "MIXED" : "WEAK"
-        trd = na(dS) ? "" : dS >= 5 ? "improving" : dS <= -5 ? "deteriorating" : "steady"
-        bck = na(score) ? "" : score >= 60 ? "supportive" : score > 40 ? "neutral" : "a headwind"
-        scol = na(score) ? c_dim : score >= 60 ? c_up : score > 40 ? c_amb : c_dn
-        f_wide(r, "HEALTH SCORE " + (na(score) ? "—" : str.tostring(score, "0")) + "/100 · " + lvl + (trd == "" ? "" : " · " + trd +
-             " (" + (dS >= 0 ? "+" : "") + str.tostring(dS, "0") + " in " + str.tostring(c2) + "D)") + "\nHigher-timeframe backdrop: " + bck, scol, c_card)
+    // ---- score (full layout; the others show it in the header) ----
+    if t_score and isFull
+        f_wide(r, "HEALTH SCORE " + scTxt + (trTxt == "" ? "" : " · " + trTxt) + "\nHigher-timeframe backdrop: " + bck, scol, c_card)
         r += 1
-        pCh = na(pB) or pB == 0 ? na : pNow / pB - 1
-        if not na(pCh) and not na(dS)
-            if pCh > 0 and dS <= -5
-                f_wide(r, "⚠ Divergence: price up over " + str.tostring(c2) + "D while health fell", c_amb, c_bg)
-                r += 1
-            else if pCh < 0 and dS >= 5
-                f_wide(r, "⚠ Divergence: price down over " + str.tostring(c2) + "D while health improved", c_amb, c_bg)
-                r += 1
+        if divTxt != ""
+            f_wide(r, divTxt, c_amb, c_bg)
+            r += 1
 
-    if show_int and isEq
+    // ---- intraday internals ----
+    if show_int and isEq and layout != "Score only"
         if not timeframe.isintraday
             f_wide(r, "Intraday internals: use an intraday chart", c_dim, c_bg)
             r += 1
         else
-            live = inRth
-            hd2 = array.from("INTRADAY" + (live ? "" : " (last session)"), "NOW", "HIGH", "LOW", str.tostring(tr_mins) + "M TREND", "SESSION", "READ")
-            for j = 0 to 6
-                f_c(j, r, array.get(hd2, j), c_dim, c_bg, j == 0 or j == 6 ? text.align_left : text.align_right)
+            iTag = "INTRADAY" + (inRth ? "" : " (last session)")
+            hd2 = isFull ? array.from(iTag, "NOW", "HIGH", "LOW", str.tostring(tr_mins) + "M TREND", "SESSION", "READ") :
+                 array.from(iTag, "NOW", "SESSION / " + str.tostring(tr_mins) + "M", "READ")
+            for j = 0 to nc - 1
+                f_c(j, r, array.get(hd2, j), c_dim, c_bg, j == 0 or j == nc - 1 ? text.align_left : text.align_right)
             r += 1
-            // TICK
             tAvg = tN > 0 ? tSum / tN : na
             tRead = na(tAvg) ? "—" : tAvg >= tk_bias ? "Buyers" : tAvg <= -tk_bias ? "Sellers" : "Balanced"
-            f_c(0, r, A == "NQ" ? "TICK (Nasdaq)" : "TICK (NYSE)", c_txt, c_card, text.align_left)
-            f_c(1, r, f_fmt(tLast, 1, true), c_txt, c_card, text.align_right)
-            f_c(2, r, f_fmt(tHi, 1, true), c_txt, c_card, text.align_right)
-            f_c(3, r, f_fmt(tLo, 1, true), c_txt, c_card, text.align_right)
-            f_c(4, r, "avg " + f_fmt(tTr, 1, true), c_txt, c_card, text.align_right)
-            f_c(5, r, "avg " + f_fmt(tAvg, 1, true) + " ▲" + str.tostring(tUp) + " ▼" + str.tostring(tDn), c_txt, c_card, text.align_right)
-            f_c(6, r, tRead, tRead == "Buyers" ? c_up : tRead == "Sellers" ? c_dn : c_txt, c_card, text.align_left)
+            f_irow(r, A == "NQ" ? "TICK (Nasdaq)" : "TICK (NYSE)", f_fmt(tLast, 1, true), f_fmt(tHi, 1, true), f_fmt(tLo, 1, true),
+                 "avg " + f_fmt(tTr, 1, true), c_txt, "avg " + f_fmt(tAvg, 1, true) + " ▲" + str.tostring(tUp) + " ▼" + str.tostring(tDn),
+                 tRead, tRead == "Buyers" ? c_up : tRead == "Sellers" ? c_dn : c_txt, c_card)
             r += 1
-            // up-down volume and advance-decline
-            vRead = f_flow(vLast, vTr)
-            f_c(0, r, "Up-down volume", c_txt, c_bg, text.align_left)
-            f_c(1, r, f_fmt(vLast, 2, true), c_txt, c_bg, text.align_right)
-            f_c(2, r, f_fmt(vHi, 2, true), c_txt, c_bg, text.align_right)
-            f_c(3, r, f_fmt(vLo, 2, true), c_txt, c_bg, text.align_right)
-            f_c(4, r, f_fmt(vTr, 2, true), na(vTr) or vTr == 0 ? c_dim : vTr > 0 ? c_up : c_dn, c_bg, text.align_right)
-            f_c(5, r, "", c_txt, c_bg, text.align_right)
-            f_c(6, r, vRead, na(vLast) ? c_dim : vLast >= 0 ? c_up : c_dn, c_bg, text.align_left)
+            f_irow(r, "Up-down volume", f_fmt(vLast, 2, true), f_fmt(vHi, 2, true), f_fmt(vLo, 2, true), f_fmt(vTr, 2, true),
+                 na(vTr) or vTr == 0 ? c_dim : vTr > 0 ? c_up : c_dn, "", f_flow(vLast, vTr), na(vLast) ? c_dim : vLast >= 0 ? c_up : c_dn, c_bg)
             r += 1
-            aRead = f_flow(aLast, aTr)
-            f_c(0, r, "Advance-decline", c_txt, c_card, text.align_left)
-            f_c(1, r, f_fmt(aLast, 1, true), c_txt, c_card, text.align_right)
-            f_c(2, r, f_fmt(aHi, 1, true), c_txt, c_card, text.align_right)
-            f_c(3, r, f_fmt(aLo, 1, true), c_txt, c_card, text.align_right)
-            f_c(4, r, f_fmt(aTr, 1, true), na(aTr) or aTr == 0 ? c_dim : aTr > 0 ? c_up : c_dn, c_card, text.align_right)
-            f_c(5, r, "", c_txt, c_card, text.align_right)
-            f_c(6, r, aRead, na(aLast) ? c_dim : aLast >= 0 ? c_up : c_dn, c_card, text.align_left)
+            f_irow(r, "Advance-decline", f_fmt(aLast, 1, true), f_fmt(aHi, 1, true), f_fmt(aLo, 1, true), f_fmt(aTr, 1, true),
+                 na(aTr) or aTr == 0 ? c_dim : aTr > 0 ? c_up : c_dn, "", f_flow(aLast, aTr), na(aLast) ? c_dim : aLast >= 0 ? c_up : c_dn, c_card)
             r += 1
             // TRIN: below 1 = volume favours advancing stocks
             rAvg = rN > 0 ? rSum / rN : na
             rRead = na(rLast) ? "—" : rLast < 0.9 ? "Buyers" : rLast > 1.1 ? "Sellers" : "Balanced"
-            f_c(0, r, "TRIN", c_txt, c_bg, text.align_left)
-            f_c(1, r, f_fmt(rLast, 4, false), c_txt, c_bg, text.align_right)
-            f_c(2, r, "", c_txt, c_bg, text.align_right)
-            f_c(3, r, "", c_txt, c_bg, text.align_right)
-            f_c(4, r, "avg " + f_fmt(rTr, 4, false), c_txt, c_bg, text.align_right)
-            f_c(5, r, "avg " + f_fmt(rAvg, 4, false), c_txt, c_bg, text.align_right)
-            f_c(6, r, rRead, rRead == "Buyers" ? c_up : rRead == "Sellers" ? c_dn : c_txt, c_bg, text.align_left)
+            f_irow(r, "TRIN", f_fmt(rLast, 4, false), "", "", "avg " + f_fmt(rTr, 4, false), c_txt, "avg " + f_fmt(rAvg, 4, false),
+                 rRead, rRead == "Buyers" ? c_up : rRead == "Sellers" ? c_dn : c_txt, c_bg)
             r += 1
 
-    if t_foot
+    if t_foot and isFull
         f_wide(r, "1Y RANK: percentile of the last " + str.tostring(p_len) + " sessions (100 = highest). * = ranked by its " + str.tostring(c3) +
              "-session change.\nScore = average rank of the scored rows, turned so higher = healthier" + (isEq ? "; put/call is context only." : "; volatility is context only.") +
              "\nDescribes conditions only: not a signal to buy or sell.", c_dim, c_bg)
