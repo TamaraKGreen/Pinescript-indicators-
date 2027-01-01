@@ -7,7 +7,7 @@ indicator("Session & HTF Key Levels", shorttitle = "Key Levels", overlay = true,
 // Previous day and week high / low, their golden pockets (0.5-0.618 of the range, as in the floor pivot analysis) and
 // the middle of each pocket, Asia / London / NY AM high / low, midnight open and the NY initial balance.
 // - Levels are lines, golden pockets and the initial balance are boxes, labels are monospace; nothing is plotted.
-// - The initial balance box builds live; its high / low lines extend from the box once the session has closed.
+// - The initial balance box builds live; its high / low / 50% lines extend once the session has closed.
 // - Each session shows its most recent occurrence: it updates live while the session is open, then holds until the
 //   same session starts again. Session lines start at the bar that made the high or low.
 // - Previous day / week come from the symbol's own daily and weekly bars (18:00-17:00 ET for CME futures).
@@ -49,6 +49,7 @@ c_ny    = input.color(color.fuchsia, "", group = g_S, inline = "ny")
 sh_ib   = input.bool(true, "NY IB", group = g_S, inline = "ib")
 s_ib    = input.session("0930-1030", "", group = g_S, inline = "ib")
 c_ib    = input.color(color.gray, "", group = g_S, inline = "ib")
+sh_ibm  = input.bool(true, "NY IB 50%", group = g_S)
 ib_tr   = input.int(85, "NY IB fill transparency", minval = 0, maxval = 100, group = g_S)
 sh_mo   = input.bool(true, "Midnight open", group = g_S, inline = "mo")
 c_mo    = input.color(#7e57c2, "", group = g_S, inline = "mo")
@@ -180,6 +181,7 @@ if barstate.islast
              bgcolor = color.new(c_ib, ib_tr)))
     add(lv, sh_ib and ib_ok, ib_h, ib_e, "IB H", c_ib, draw = not ib_in)
     add(lv, sh_ib and ib_ok, ib_l, ib_e, "IB L", c_ib, draw = not ib_in)
+    add(lv, sh_ib and sh_ibm and ib_ok, (ib_h + ib_l) / 2, ib_s, "IB 50%", c_ib, line.style_dashed, not ib_in)
     add(lv, sh_mo and sess_ok, mo, mo_t, "Midnight Open", c_mo, line.style_dotted)
 
     array<float> prices = array.new<float>()
