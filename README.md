@@ -2,7 +2,8 @@
 
 TradingView indicators for NQ / ES / GC, most with statistics tables built from the research in
 [`nq-futures-stats-research`](https://github.com/TamaraKGreen/nq-futures-stats-research). Paste a `.txt` file into the
-Pine Editor. The volatility indicators have publishing guides in `Volatility and options/TradingView guides/`.
+Pine Editor. The volatility indicators have publishing guides in `Volatility and options/TradingView guides/`; other guides are
+linked in the tables below.
 
 **95 indicators in 8 folders.** Each table lists the file, the title it shows in TradingView, and its Pine version.
 For where each one's numbers come from, and which have since been corrected by the research, see
@@ -138,7 +139,7 @@ For where each one's numbers come from, and which have since been corrected by t
 | [`Leptokurtic Directional Bias.txt`](<Systems, oscillators and regime/Leptokurtic Directional Bias.txt>) | Leptokurtic Directional Bias | v5 |
 | [`MTF Bollinger Bands Trend Stop.txt`](<Systems, oscillators and regime/MTF Bollinger Bands Trend Stop.txt>) | MTF Bollinger Bands Trend Stop | v5 |
 | [`MTF HTF market analysis toolkit.txt`](<Systems, oscillators and regime/MTF HTF market analysis toolkit.txt>) | MTF market analysis toolkit | v6 |
-| [`Momentum and Squeeze.txt`](<Systems, oscillators and regime/Momentum and Squeeze.txt>) | Momentum & Squeeze | v6 |
+| [`Momentum and Squeeze.txt`](<Systems, oscillators and regime/Momentum and Squeeze.txt>) | Momentum & Squeeze ([publishing guide](<Systems, oscillators and regime/Momentum and Squeeze - publishing guide.md>)) | v6 |
 | [`Oscillator Suite.txt`](<Systems, oscillators and regime/Oscillator Suite.txt>) | Oscillator Suite | v5 |
 | [`Reversal Breakout System Outside Inside Bar with Stats.txt`](<Systems, oscillators and regime/Reversal Breakout System Outside Inside Bar with Stats.txt>) | Reversal Breakout System | v6 |
 | [`TTM Squeeze Divergence.txt`](<Systems, oscillators and regime/TTM Squeeze Divergence.txt>) | TTM Squeeze divergence | v6 |
