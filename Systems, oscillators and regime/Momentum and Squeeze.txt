@@ -2,15 +2,6 @@
 // © notprofessorgreen
 
 //@version=6
-// Momentum & Squeeze: describes momentum, it gives no buy or sell signals and has no alerts.
-//   Ribbon      True Momentum Oscillator and its signal line, -100 to 100. Bright = the gap is widening, dull = narrowing.
-//   Histogram   squeeze momentum (linear regression of price around its mid), in ATRs so markets and timeframes compare.
-//   Dots        Bollinger Bands inside Keltner Channels, three levels. A diamond with a number marks the bar where a
-//               squeeze ended and how many bars it lasted. It says nothing about direction.
-//   Strips      one extra measure of your choice, and the higher timeframe direction.
-//   Tables      status, and timeframe continuity.
-// Higher timeframe momentum and squeeze come from the last CLOSED higher timeframe bar, so they do not repaint.
-// On the forming bar everything else moves with price until the bar closes.
 indicator("Momentum & Squeeze", shorttitle = "Mom Sqz", overlay = false, max_labels_count = 500)
 
 // ===================================================================================================================
@@ -43,7 +34,7 @@ roc_len = input.int(10, "Rate of change: length", minval = 1, group = g_M)
 rf_len  = input.int(100, "Range filter: length", minval = 2, group = g_M, inline = "f")
 rf_mult = input.float(3.0, "multiplier", minval = 0.1, step = 0.1, group = g_M, inline = "f")
 vw_anc  = input.string("Auto", "VWAP starts each", options = ["Auto", "Day", "Week", "Month", "Year"], group = g_M, tooltip = "Auto: day on intraday charts, month on daily charts, year above that.")
-sh_vw   = input.bool(false, "Draw VWAP on the main chart", group = g_M, inline = "v")
+sh_vw   = input.bool(true, "Draw VWAP on the main chart", group = g_M, inline = "v")
 c_vw    = input.color(#2962ff, "", group = g_M, inline = "v")
 w_vw    = input.int(1, "Width", minval = 1, maxval = 5, group = g_M, inline = "v", tooltip = "Restarts with the setting above. Needs a market with volume.")
 
@@ -82,7 +73,7 @@ st_pos  = input.string("Bottom right", "", options = ["Top left", "Top center", 
 sh_ct   = input.bool(true, "Continuity table", group = g_D, inline = "t2")
 ct_pos  = input.string("Top right", "", options = ["Top left", "Top center", "Top right", "Middle left", "Middle right", "Bottom left", "Bottom center", "Bottom right"], group = g_D, inline = "t2")
 t_theme = input.string("Light", "Table theme", options = ["Light", "Dark"], group = g_D)
-t_size  = input.string("Tiny", "Table text size", options = ["Tiny", "Small", "Normal"], group = g_D)
+t_size  = input.string("Small", "Table text size", options = ["Tiny", "Small", "Normal"], group = g_D)
 
 // ===================================================================================================================
 // Calculations
@@ -100,11 +91,11 @@ squeeze() =>
     float kc = ta.sma(ta.tr(true), sq_len)
     bb < kc_3 * kc ? 3 : bb < kc_2 * kc ? 2 : bb < kc_1 * kc ? 1 : 0
 
-// Current open, and the last closed bar's momentum and squeeze. With lookahead_on neither can see the future.
+// Momentum and squeeze of the last CLOSED bar. The [1] is what makes lookahead_on safe below: no future data, no repainting.
 htf() =>
     [m, s] = tmo()
     int q = squeeze()
-    [open, m[1], s[1], q[1]]
+    [m[1], s[1], q[1]]
 
 [mom, sig] = tmo()
 int   sq    = squeeze()
@@ -170,13 +161,27 @@ up_to(string tf) => timeframe.in_seconds(tf) >= chart_s
 string tf_auto = chart_s <= 300 ? "60" : chart_s <= 1800 ? "240" : chart_s < 86400 ? "1D" : chart_s < 604800 ? "1W" : timeframe.isweekly ? "1M" : "12M"
 string tf_h = htf_aut or not up_to(htf_in) ? tf_auto : htf_in
 safe(string tf) => up_to(tf) ? tf : timeframe.period
-[_, h_m, h_s, _] = request.security(syminfo.tickerid, tf_h, htf(), lookahead = barmerge.lookahead_on)
-[o1, m1, s1, q1] = request.security(syminfo.tickerid, safe(tf_1), htf(), lookahead = barmerge.lookahead_on)
-[o2, m2, s2, q2] = request.security(syminfo.tickerid, safe(tf_2), htf(), lookahead = barmerge.lookahead_on)
-[o3, m3, s3, q3] = request.security(syminfo.tickerid, safe(tf_3), htf(), lookahead = barmerge.lookahead_on)
-[o4, m4, s4, q4] = request.security(syminfo.tickerid, safe(tf_4), htf(), lookahead = barmerge.lookahead_on)
-[o5, m5, s5, q5] = request.security(syminfo.tickerid, safe(tf_5), htf(), lookahead = barmerge.lookahead_on)
-[o6, m6, s6, q6] = request.security(syminfo.tickerid, safe(tf_6), htf(), lookahead = barmerge.lookahead_on)
+[h_m, h_s, _] = request.security(syminfo.tickerid, tf_h, htf(), lookahead = barmerge.lookahead_on)
+[m1, s1, q1] = request.security(syminfo.tickerid, safe(tf_1), htf(), lookahead = barmerge.lookahead_on)
+[m2, s2, q2] = request.security(syminfo.tickerid, safe(tf_2), htf(), lookahead = barmerge.lookahead_on)
+[m3, s3, q3] = request.security(syminfo.tickerid, safe(tf_3), htf(), lookahead = barmerge.lookahead_on)
+[m4, s4, q4] = request.security(syminfo.tickerid, safe(tf_4), htf(), lookahead = barmerge.lookahead_on)
+[m5, s5, q5] = request.security(syminfo.tickerid, safe(tf_5), htf(), lookahead = barmerge.lookahead_on)
+[m6, s6, q6] = request.security(syminfo.tickerid, safe(tf_6), htf(), lookahead = barmerge.lookahead_on)
+
+// Open of each timeframe's current candle, taken from the chart's own bars. Empty until the chart has loaded its start.
+tf_open(string tf) =>
+    var float o = na
+    if timeframe.change(tf) and bar_index > 0
+        o := open
+    o
+float o1 = tf_open(safe(tf_1))
+float o2 = tf_open(safe(tf_2))
+float o3 = tf_open(safe(tf_3))
+float o4 = tf_open(safe(tf_4))
+float o5 = tf_open(safe(tf_5))
+float o6 = tf_open(safe(tf_6))
+
 int h_dir = na(h_m) or na(h_s) ? 0 : int(math.sign(h_m - h_s))
 
 // ===================================================================================================================
