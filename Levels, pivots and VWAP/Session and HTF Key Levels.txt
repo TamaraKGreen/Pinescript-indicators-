@@ -1,0 +1,590 @@
+// This source code is subject to the terms of the Mozilla Public License 2.0 at https://mozilla.org/MPL/2.0/
+// © notprofessorgreen
+
+//@version=6
+indicator("Session & HTF Key Levels", shorttitle = "Key Levels", overlay = true, max_lines_count = 100, max_labels_count = 100, max_boxes_count = 10)
+
+// Previous day and week high / low, their golden pockets (0.5-0.618 of the range, as in the floor pivot analysis) and
+// the middle of each pocket, Asia / London / NY AM high / low, midnight open and the NY initial balance.
+// - Levels are lines, golden pockets and the initial balance are boxes, labels are monospace; nothing is plotted.
+// - The initial balance box builds live; its high / low / 50% lines extend once the session has closed.
+// - Each session shows its most recent occurrence: it updates live while the session is open, then holds until the
+//   same session starts again. Session lines start at the bar that made the high or low.
+// - Previous day / week come from the symbol's own daily and weekly bars (18:00-17:00 ET for CME futures).
+// - Stats tables: historic NQ numbers (June 2010 - 9 Dec 2026, nq-futures-stats-research) beside the same stats
+//   counted live on the bars loaded in this chart. Both use fixed definitions, whatever the inputs above them say.
+// - Use a chart of 30 minutes or less. Sessions and midnight open work up to 1 hour; the 9:30 start needs 30 or less.
+
+// ===================================================================================================================
+// Inputs
+// ===================================================================================================================
+var g_H = "Previous day / week"
+sh_pd   = input.bool(true, "Previous day high / low", group = g_H, inline = "pd")
+c_pd    = input.color(#26a69a, "", group = g_H, inline = "pd")
+sh_pw   = input.bool(true, "Previous week high / low", group = g_H, inline = "pw")
+c_pw    = input.color(#f23645, "", group = g_H, inline = "pw")
+
+var g_G = "Golden pocket"
+sh_gpd  = input.bool(true, "Previous day", group = g_G, inline = "gd")
+c_gpd   = input.color(color.yellow, "", group = g_G, inline = "gd")
+sh_gpw  = input.bool(true, "Previous week", group = g_G, inline = "gw")
+c_gpw   = input.color(color.purple, "", group = g_G, inline = "gw")
+c_gpo   = input.color(color.gray, "Outline and middle line", group = g_G)
+gp_tr   = input.int(80, "Fill transparency", minval = 0, maxval = 100, group = g_G)
+sh_mid  = input.bool(true, "Middle (50%) of the pocket", group = g_G)
+gp_a    = input.float(0.5, "Pocket from", minval = 0, maxval = 1, step = 0.001, group = g_G, inline = "r")
+gp_b    = input.float(0.618, "to", minval = 0, maxval = 1, step = 0.001, group = g_G, inline = "r")
+gp_dir  = input.string("Low", "Measure from the range's", options = ["Low", "High"], group = g_G,
+     tooltip = "Low: low + ratio x range, as in the floor pivot analysis. High: high - ratio x range.")
+
+var g_S = "Sessions"
+tz      = input.string("America/New_York", "Time zone", group = g_S)
+sh_as   = input.bool(true, "Asia", group = g_S, inline = "as")
+s_as    = input.session("1900-0200", "", group = g_S, inline = "as")
+c_as    = input.color(color.orange, "", group = g_S, inline = "as")
+sh_ln   = input.bool(true, "London", group = g_S, inline = "ln")
+s_ln    = input.session("0200-0800", "", group = g_S, inline = "ln")
+c_ln    = input.color(color.blue, "", group = g_S, inline = "ln")
+sh_ny   = input.bool(true, "NY AM", group = g_S, inline = "ny")
+s_ny    = input.session("0800-1200", "", group = g_S, inline = "ny")
+c_ny    = input.color(color.fuchsia, "", group = g_S, inline = "ny")
+sh_ib   = input.bool(true, "NY IB", group = g_S, inline = "ib")
+s_ib    = input.session("0930-1030", "", group = g_S, inline = "ib")
+c_ib    = input.color(color.gray, "", group = g_S, inline = "ib")
+sh_ibm  = input.bool(true, "NY IB 50%", group = g_S)
+ib_tr   = input.int(85, "NY IB fill transparency", minval = 0, maxval = 100, group = g_S)
+sh_mo   = input.bool(true, "Midnight open", group = g_S, inline = "mo")
+c_mo    = input.color(#7e57c2, "", group = g_S, inline = "mo")
+
+var g_D = "Display"
+width   = input.int(1, "Line width", minval = 1, maxval = 5, group = g_D)
+ext     = input.int(10, "Extend past the last bar (bars)", minval = 1, maxval = 100, group = g_D)
+sh_lbl  = input.bool(true, "Labels", group = g_D)
+sh_px   = input.bool(false, "Show price in labels", group = g_D)
+lbl_sz  = input.string("Small", "Label size", options = ["Tiny", "Small", "Normal", "Large"], group = g_D)
+gap_pct = input.float(3, "Put labels side by side when closer than (% of previous day's range)", minval = 0, step = 0.5, group = g_D)
+
+var g_T = "Stats tables"
+st_mode = input.string("Both", "Stats", options = ["Both", "Historic only", "Live only", "Off"], group = g_T,
+     tooltip = "Historic: NQ, June 2010 to 9 Dec 2026, rolls and holidays left out. Live: counted on the bars loaded in this chart, days in brackets; grey until there are 30. Live needs a chart of 30m or less, and a higher timeframe loads more days. Live keeps contract rolls and the day after a holiday, which the study leaves out.\n\nBoth use the study's fixed times (New York: Asia 19-02, London 02-08, NY AM 08-12, IB 09:30-10:30, RTH 09:30-16:00) and the 0.5-0.618 pocket, even if you change those inputs.")
+st_dir  = input.bool(true, "Direction table", group = g_T, inline = "t1")
+st_dpos = input.string("Bottom left", "", options = ["Top left", "Top center", "Top right", "Middle left", "Middle right", "Bottom left", "Bottom center", "Bottom right"], group = g_T, inline = "t1")
+st_lvl  = input.bool(true, "Levels table", group = g_T, inline = "t2")
+st_lpos = input.string("Bottom center", "", options = ["Top left", "Top center", "Top right", "Middle left", "Middle right", "Bottom left", "Bottom center", "Bottom right"], group = g_T, inline = "t2")
+st_thm  = input.string("Light", "Table theme", options = ["Light", "Dark"], group = g_T)
+st_size = input.string("Tiny", "Table text size", options = ["Tiny", "Small", "Normal"], group = g_T)
+
+// ===================================================================================================================
+// Levels
+// ===================================================================================================================
+type Level
+    float  price
+    int    x1
+    string name
+    color  col
+    string style
+    color  txt_col
+    bool   draw
+
+// [1] with lookahead_on returns the last completed bar on both historical and live bars, without repainting
+[pdh, pdl, d_start] = request.security(syminfo.tickerid, "D", [high[1], low[1], time], lookahead = barmerge.lookahead_on)
+[pwh, pwl, w_start] = request.security(syminfo.tickerid, "W", [high[1], low[1], time], lookahead = barmerge.lookahead_on)
+
+// Price at a ratio of the previous range
+fib(float h, float l, float r) => gp_dir == "Low" ? l + (h - l) * r : h - (h - l) * r
+
+// High / low of the latest occurrence of a session and the times they were made
+session_range(string sess) =>
+    var float h  = na
+    var float l  = na
+    var int   ht = na
+    var int   lt = na
+    bool inside = not na(time(timeframe.period, sess, tz))
+    bool start  = inside and not inside[1]
+    if start or (inside and high > h)
+        h  := high
+        ht := time
+    if start or (inside and low < l)
+        l  := low
+        lt := time
+    [h, l, ht, lt]
+
+[as_h, as_l, as_ht, as_lt] = session_range(s_as)
+[ln_h, ln_l, ln_ht, ln_lt] = session_range(s_ln)
+[ny_h, ny_l, ny_ht, ny_lt] = session_range(s_ny)
+[ib_h, ib_l, _, _] = session_range(s_ib)
+
+// Start and end of the initial balance box (the end moves with each bar until the session closes)
+var int ib_s = na
+var int ib_e = na
+bool ib_in = not na(time(timeframe.period, s_ib, tz))
+if ib_in and not ib_in[1]
+    ib_s := time
+if ib_in
+    ib_e := time_close
+
+var float mo   = na
+var int   mo_t = na
+int hr = hour(time, tz)
+if hr == 0 and nz(hr[1], -1) != 0
+    mo   := open
+    mo_t := time
+
+// ===================================================================================================================
+// Drawing
+// ===================================================================================================================
+var array<line>  lines  = array.new<line>()
+var array<label> labels = array.new<label>()
+var array<box>   boxes  = array.new<box>()
+
+add(array<Level> a, bool show, float price, int x1, string name, color col, string style = line.style_solid, bool draw = true) =>
+    if show and not na(price) and not na(x1)
+        a.push(Level.new(price, x1, name, col, style, col, draw))
+
+// The pocket's edges are the box itself, so they only add a label; the middle adds a line and a label
+add_pocket(array<Level> a, bool show, float h, float l, int x1, int x2, string pre, color col) =>
+    if show and not na(h) and not na(l) and not na(x1)
+        float ya = fib(h, l, gp_a)
+        float yb = fib(h, l, gp_b)
+        boxes.push(box.new(x1, math.max(ya, yb), x2, math.min(ya, yb), xloc = xloc.bar_time, border_color = c_gpo,
+             border_width = width, bgcolor = color.new(col, gp_tr)))
+        a.push(Level.new(ya, x1, pre + " GP " + str.tostring(gp_a, "0.0##"), c_gpo, line.style_solid, col, false))
+        a.push(Level.new(yb, x1, pre + " GP " + str.tostring(gp_b, "0.0##"), c_gpo, line.style_solid, col, false))
+        if sh_mid
+            a.push(Level.new((ya + yb) / 2, x1, pre + " GP 50%", c_gpo, line.style_dashed, col, true))
+
+int  tf_s    = timeframe.in_seconds()
+bool sess_ok = timeframe.isintraday and tf_s <= 3600
+bool ib_ok   = timeframe.isintraday and tf_s <= 1800
+string size_ = switch lbl_sz
+    "Tiny"   => size.tiny
+    "Normal" => size.normal
+    "Large"  => size.large
+    => size.small
+
+if barstate.islast
+    for ln in lines
+        line.delete(ln)
+    for lb in labels
+        label.delete(lb)
+    for bx in boxes
+        box.delete(bx)
+    lines.clear()
+    labels.clear()
+    boxes.clear()
+
+    int x2 = time + ext * tf_s * 1000
+
+    array<Level> lv = array.new<Level>()
+    add(lv, sh_pd, pdh, d_start, "PDH", c_pd)
+    add(lv, sh_pd, pdl, d_start, "PDL", c_pd)
+    add(lv, sh_pw, pwh, w_start, "PWH", c_pw)
+    add(lv, sh_pw, pwl, w_start, "PWL", c_pw)
+    add_pocket(lv, sh_gpd, pdh, pdl, d_start, x2, "PD", c_gpd)
+    add_pocket(lv, sh_gpw, pwh, pwl, w_start, x2, "PW", c_gpw)
+    add(lv, sh_as and sess_ok, as_h, as_ht, "Asia H", c_as)
+    add(lv, sh_as and sess_ok, as_l, as_lt, "Asia L", c_as)
+    add(lv, sh_ln and sess_ok, ln_h, ln_ht, "London H", c_ln)
+    add(lv, sh_ln and sess_ok, ln_l, ln_lt, "London L", c_ln)
+    add(lv, sh_ny and sess_ok, ny_h, ny_ht, "NY AM H", c_ny)
+    add(lv, sh_ny and sess_ok, ny_l, ny_lt, "NY AM L", c_ny)
+    if sh_ib and ib_ok and not na(ib_s)
+        boxes.push(box.new(ib_s, ib_h, ib_e, ib_l, xloc = xloc.bar_time, border_color = c_ib, border_width = width,
+             bgcolor = color.new(c_ib, ib_tr)))
+    add(lv, sh_ib and ib_ok, ib_h, ib_e, "IB H", c_ib, draw = not ib_in)
+    add(lv, sh_ib and ib_ok, ib_l, ib_e, "IB L", c_ib, draw = not ib_in)
+    add(lv, sh_ib and sh_ibm and ib_ok, (ib_h + ib_l) / 2, ib_s, "IB 50%", c_ib, line.style_dashed, not ib_in)
+    add(lv, sh_mo and sess_ok, mo, mo_t, "Midnight Open", c_mo, line.style_dotted)
+
+    array<float> prices = array.new<float>()
+    for v in lv
+        prices.push(v.price)
+
+    // Low to high. A label too close to the one below it is indented past that label's text; the font is monospace,
+    // so the indent is exact.
+    float min_gap = nz(pdh - pdl) * gap_pct / 100
+    float last_px = na
+    int   indent  = 0
+    for i in prices.sort_indices()
+        Level v = lv.get(i)
+        if v.draw
+            lines.push(line.new(v.x1, v.price, x2, v.price, xloc = xloc.bar_time, color = v.col, style = v.style, width = width))
+        if sh_lbl
+            string txt = v.name + (sh_px ? " " + str.tostring(v.price, format.mintick) : "")
+            if na(last_px) or v.price - last_px > min_gap
+                indent := 0
+            labels.push(label.new(x2, v.price, str.repeat(" ", indent) + txt, xloc = xloc.bar_time,
+                 style = label.style_label_left, color = #00000000, textcolor = v.txt_col, size = size_,
+                 textalign = text.align_left, text_font_family = font.family_monospace))
+            indent  += str.length(txt) + 2
+            last_px := v.price
+
+// Say so when the chart timeframe is too high for some of the levels
+var table note = table.new(position.bottom_right, 1, 1)
+if barstate.islast and not ib_ok
+    note.cell(0, 0, sess_ok ? "Initial balance needs a chart of 30m or less" : "Session levels need a chart of 1h or less (initial balance: 30m)",
+         text_color = color.gray, text_size = size.small, text_font_family = font.family_monospace)
+
+// ===================================================================================================================
+// Stats: live counts (fixed definitions, same as the historic study)
+// ===================================================================================================================
+// Historic % from research/stats/key_levels_tables.py (-1 = not available)
+// Direction rows: all | prev day pocket above, inside, below | prev week pocket above, inside, below |
+//   London partial up, partial down, engulfs Asia, Asia engulfs London |
+//   above Asia & London, above London in Asia, inside London, below London in Asia, below Asia & London
+var h_ib  = array.from(52, 50, 53, 53, 52, 50, 53, 51, 53, 50, 56, 49, 57, 51, 49, 61)
+var h_am  = array.from(53, 52, 56, 53, 54, 49, 53, 52, 54, 53, 53, -1, -1, -1, -1, -1)
+var h_rth = array.from(54, 53, 58, 54, 55, 53, 53, 54, 52, 55, 55, 51, 46, 54, 50, 57)
+// Level rows: 16 levels in RTH | full day PDH PDL PWH PWL | full week PWH PWL
+var h_hit = array.from(44, 35, 24, 16, 51, 25, 67, 63, 70, 66, 69, 63, 55, 72, 46, 37, 57, 44, 29, 19, 62, 41)
+var h_cls = array.from(54, 53, 56, 52, 55, 54, 53, 54, 53, 54, 53, 55, 52, 55, 55, 51, 54, 55, 57, 54, 60, 55)
+// Either / both hit: RTH day, full day, full week
+var h_eth = array.from(72, 88, 91)
+var h_bth = array.from(7, 13, 12)
+var h_aft = array.from(60, 46, 55)
+
+// Live counters
+var d_n = array.new<int>(48, 0)     // direction: window x 16 + row
+var d_k = array.new<int>(48, 0)
+var l_n = array.new<int>(22, 0)     // levels: days, hits, closes above after a hit
+var l_h = array.new<int>(22, 0)
+var l_c = array.new<int>(22, 0)
+var p_n = array.new<int>(3, 0)      // pairs: days, either, both
+var p_e = array.new<int>(3, 0)
+var p_b = array.new<int>(3, 0)
+var a_n = array.new<int>(3, 0)      // after a hit: cases, yes
+var a_k = array.new<int>(3, 0)
+var int st_first = na
+
+inc(array<int> a, int i) => a.set(i, a.get(i) + 1)
+
+string NY  = "America/New_York"
+int    tfm = math.round(tf_s / 60)
+int    md  = hour(time, NY) * 60 + minute(time, NY)                     // minute of the New York day
+float  adr = request.security(syminfo.tickerid, "D", ta.sma(high - low, 14)[1], lookahead = barmerge.lookahead_on)
+
+// High / low of the latest [a, b) window and its start time
+st_range(int a, int b) =>
+    var float h = na
+    var float l = na
+    var int   t = na
+    bool inside = a > b ? md >= a or md < b : md >= a and md < b
+    bool start  = inside and not inside[1]
+    h := start ? high : inside ? math.max(h, high) : h
+    l := start ? low  : inside ? math.min(l, low)  : l
+    t := start ? time : t
+    [h, l, t]
+
+[sa_h, sa_l, sa_t] = st_range(1140, 120)
+[sl_h, sl_l, sl_t] = st_range(120, 480)
+[sm_h, sm_l, sm_t] = st_range(480, 720)
+[si_h, si_l, si_t] = st_range(570, 630)
+
+// The last bar of a window that ends at minute b
+ends(int b) => md < b and md + tfm >= b and barstate.isconfirmed
+
+var float so_mid = na
+var int   so_t   = na
+if md < 60 and nz(md[1], -1) >= 60
+    so_mid := open
+    so_t   := time
+
+var float o_am = na
+var float cl_am = na
+var float o_rt = na
+var float cl_ib = na
+var int   rt_t = na
+if md == 480
+    o_am := open
+if ends(720)
+    cl_am := close
+if md == 570
+    o_rt := open
+    rt_t := time
+if ends(630)
+    cl_ib := close
+
+// Rows that apply to a window opening at o: [prev day pocket, prev week pocket, London vs Asia, location]
+pocket_row(float o, float h, float l, int first) =>
+    na(h) or na(l) ? -1 : o > l + 0.618 * (h - l) ? first : o < l + 0.5 * (h - l) ? first + 2 : first + 1
+rel_row() => sl_h > sa_h ? (sl_l < sa_l ? 9 : 7) : sl_l < sa_l ? 8 : 10
+loc_row(float o) => o > math.max(sa_h, sl_h) ? 11 : o < math.min(sa_l, sl_l) ? 15 : o > sl_h ? 12 : o < sl_l ? 14 : 13
+
+count_dir(int w, float o, float c) =>
+    if not na(o) and not na(c)
+        for row in array.from(0, pocket_row(o, pdh, pdl, 1), pocket_row(o, pwh, pwl, 4), rel_row(), loc_row(o))
+            if row >= 0
+                inc(d_n, w * 16 + row)
+                if c > o
+                    inc(d_k, w * 16 + row)
+
+// Levels of the current RTH
+var lp   = array.new<float>(16, na)  // price
+var ls   = array.new<int>(16, 0)     // 1 = above price at the start, -1 = below
+var lh   = array.new<bool>(16, false)
+var mv_pd = 0                         // after a hit: 1 = went 0.2 x ADR beyond first, -1 = back first, 9 = same bar
+var mv_as = 0
+var m_bk = -1                        // midnight open: 5-minute block of the hit, and 1 = rejected, 2 = accepted
+var m_rj = 0
+
+set_level(int i, float p) =>
+    lp.set(i, p == open ? na : p)
+    ls.set(i, p > open ? 1 : -1)
+    lh.set(i, false)
+
+bool st_on  = ib_ok and st_mode != "Off" and st_mode != "Historic only"
+bool in_rth = md >= 570 and md < 960
+if st_on and md == 570
+    for i = 0 to 15
+        lp.set(i, na)
+        lh.set(i, false)
+    set_level(0, pdh)
+    set_level(1, pdl)
+    set_level(2, pwh)
+    set_level(3, pwl)
+    set_level(4, pdl + 0.559 * (pdh - pdl))
+    set_level(5, pwl + 0.559 * (pwh - pwl))
+    set_level(6, sa_h)
+    set_level(7, sa_l)
+    set_level(8, sl_h)
+    set_level(9, sl_l)
+    set_level(10, so_t >= d_start ? so_mid : na)
+    mv_pd := 0
+    mv_as := 0
+    m_bk := -1
+    m_rj := 0
+if st_on and md == 630
+    set_level(11, si_h)
+    set_level(12, si_l)
+    set_level(13, (si_h + si_l) / 2)
+if st_on and md == 720
+    set_level(14, sm_h)
+    set_level(15, sm_l)
+
+// Which comes first after a hit: 0.2 x ADR beyond the level or 0.2 x ADR back (from the bar after the hit)
+first_move(int state, int i) =>
+    float p  = lp.get(i)
+    bool  up = high >= p + 0.2 * adr
+    bool  dn = low <= p - 0.2 * adr
+    lh.get(i) and state == 0 ? (up and dn ? 9 : up ? ls.get(i) : dn ? -ls.get(i) : 0) : state
+
+if st_on and in_rth
+    mv_pd := first_move(mv_pd, 0)
+    mv_as := first_move(mv_as, 6)
+    for i = 0 to 15
+        float p = lp.get(i)
+        if not na(p) and not lh.get(i) and (ls.get(i) > 0 ? high >= p : low <= p)
+            lh.set(i, true)
+            if i == 10
+                m_bk := math.floor(md / 5)
+    // 5-minute close of the midnight open hit: needs a 1m or 5m chart
+    if (tfm == 1 or tfm == 5) and lh.get(10) and m_rj == 0 and m_bk == math.floor(md / 5) and md % 5 + tfm == 5
+        m_rj := (close - lp.get(10)) * ls.get(10) <= 0 ? 1 : 2
+
+// Count the day at the 16:00 close, if the chart has it from its first bar. Days without a full RTH (holidays, early
+// closes) never get here.
+bool new_d = timeframe.change("D")
+var bool d_seen = false
+var bool day_ok = false
+if new_d
+    d_seen := bar_index > 0
+if st_on and d_seen and ends(960) and rt_t >= d_start and sa_t >= d_start and sl_t >= d_start
+    day_ok := true
+    st_first := nz(st_first, time)
+    count_dir(0, o_rt, cl_ib)
+    count_dir(1, o_am, cl_am)
+    count_dir(2, o_rt, close)
+    for i = 0 to 15
+        if not na(lp.get(i))
+            inc(l_n, i)
+            if lh.get(i)
+                inc(l_h, i)
+                if close > lp.get(i)
+                    inc(l_c, i)
+    if not na(lp.get(0)) and not na(lp.get(1))
+        inc(p_n, 0)
+        if lh.get(0) or lh.get(1)
+            inc(p_e, 0)
+        if lh.get(0) and lh.get(1)
+            inc(p_b, 0)
+    if ls.get(0) < 0 and math.abs(mv_pd) == 1
+        inc(a_n, 0)
+        if mv_pd == 1
+            inc(a_k, 0)
+    if ls.get(6) > 0 and math.abs(mv_as) == 1
+        inc(a_n, 1)
+        if mv_as == 1
+            inc(a_k, 1)
+    if ls.get(10) > 0 and m_rj > 0
+        inc(a_n, 2)
+        if m_rj == 1
+            inc(a_k, 2)
+
+// Full day and full week: counted when the next one starts
+count_period(int pair, int first, array<float> p, float h, float l, float c) =>
+    for [i, v] in p
+        if not na(v)
+            inc(l_n, first + i)
+            if h >= v and l <= v
+                inc(l_h, first + i)
+                if c > v
+                    inc(l_c, first + i)
+    if not na(p.get(0)) and not na(p.get(1))
+        bool a = h >= p.get(0) and l <= p.get(0)
+        bool b = h >= p.get(1) and l <= p.get(1)
+        inc(p_n, pair)
+        if a or b
+            inc(p_e, pair)
+        if a and b
+            inc(p_b, pair)
+
+bool new_w = timeframe.change("W")
+var bool w_seen = false
+var int  w_days = 0
+var float dh = na
+var float dl = na
+var float wh = na
+var float wl = na
+var dp = array.new<float>(4, na)
+var wp = array.new<float>(2, na)
+if new_d
+    if st_on and day_ok
+        count_period(1, 16, dp, dh, dl, close[1])
+        w_days += 1
+    day_ok := false
+    dp.set(0, pdh)
+    dp.set(1, pdl)
+    dp.set(2, pwh)
+    dp.set(3, pwl)
+dh := new_d ? high : math.max(nz(dh, high), high)
+dl := new_d ? low  : math.min(nz(dl, low), low)
+if new_w
+    if st_on and w_seen and w_days >= 3
+        count_period(2, 20, wp, wh, wl, close[1])
+    w_seen := bar_index > 0
+    w_days := 0
+    wp.set(0, pwh)
+    wp.set(1, pwl)
+wh := new_w ? high : math.max(nz(wh, high), high)
+wl := new_w ? low  : math.min(nz(wl, low), low)
+
+// ===================================================================================================================
+// Stats: tables
+// ===================================================================================================================
+table_pos(string s) =>
+    switch s
+        "Top left"      => position.top_left
+        "Top center"    => position.top_center
+        "Top right"     => position.top_right
+        "Middle left"   => position.middle_left
+        "Middle right"  => position.middle_right
+        "Bottom center" => position.bottom_center
+        "Bottom right"  => position.bottom_right
+        => position.bottom_left
+
+bool   sh_h  = st_mode == "Both" or st_mode == "Historic only"
+bool   sh_v  = st_mode == "Both" or st_mode == "Live only"
+string tsize = st_size == "Tiny" ? size.tiny : st_size == "Small" ? size.small : size.normal
+bool   light = st_thm == "Light"
+color  c_bg  = light ? #ffffff : #131722      // background, header, border, today's rows
+color  c_hd  = light ? #e0e3eb : #2a2e39
+color  c_bd  = light ? #b2b5be : #363a45
+color  c_td  = light ? #bbd9fb : #143a87
+color  c_tx  = light ? #131722 : #d1d4dc      // text, muted text, historic numbers that stand out, live numbers
+color  c_mt  = light ? #6a6d78 : #9598a1
+color  c_mk  = light ? #c2410c : #ffeb3b
+color  c_lv  = light ? #0b5cad : #00bcd4
+
+cell(table t, int c, int row, string txt, color tc, color bg, string tip = "") =>
+    t.cell(c, row, txt, text_color = tc, bgcolor = bg, text_size = tsize, text_font_family = font.family_monospace,
+         text_halign = c == 0 ? text.align_left : text.align_center, tooltip = tip)
+
+// Historic and / or live cell for one stat, from column c on. Returns the next free column.
+pair_cells(table t, int c, int row, int hist, int k, int n, bool mark = false) =>
+    int col = c
+    if sh_h
+        cell(t, col, row, hist < 0 ? "-" : str.tostring(hist) + "%", mark ? c_mk : c_tx, c_bg)
+        col += 1
+    if sh_v
+        cell(t, col, row, n == 0 or hist < 0 ? "-" : str.tostring(math.round(100.0 * k / n)) + "% (" + str.tostring(n) + ")",
+             n < 30 ? c_mt : c_lv, c_bg)
+        col += 1
+    col
+
+head_cells(table t, int c, int row, string name) =>
+    int col = c
+    if sh_h
+        cell(t, col, row, name + " hist", c_tx, c_hd)
+        col += 1
+    if sh_v
+        cell(t, col, row, name + " live", c_tx, c_hd)
+        col += 1
+    col
+
+section(table t, int row, string txt, int cols) =>
+    cell(t, 0, row, txt, c_mt, c_hd)
+    for c = 1 to cols - 1
+        cell(t, c, row, "", c_tx, c_hd)
+
+var d_names = array.from("All days", "Above PD pocket", "Inside PD pocket", "Below PD pocket", "Above PW pocket",
+     "Inside PW pocket", "Below PW pocket", "London partial up", "London partial down", "London engulfs Asia",
+     "Asia engulfs London", "Above Asia & London", "Above London, in Asia", "Inside London", "Below London, in Asia",
+     "Below Asia & London")
+var l_names = array.from("PDH", "PDL", "PWH", "PWL", "PD GP 50%", "PW GP 50%", "Asia H", "Asia L", "London H", "London L",
+     "Midnight Open", "IB H", "IB L", "IB 50%", "NY AM H", "NY AM L", "PDH", "PDL", "PWH", "PWL", "PWH", "PWL")
+var table t_dir = table.new(table_pos(st_dpos), 7, 19, border_width = 1, border_color = c_bd)
+var table t_lvl = table.new(table_pos(st_lpos), 5, 38, border_width = 1, border_color = c_bd)
+
+int per = (sh_h ? 1 : 0) + (sh_v ? 1 : 0)
+if barstate.isfirst and per > 0
+    if st_dir
+        t_dir.merge_cells(0, 17, per * 3, 17)
+    if st_lvl
+        t_lvl.merge_cells(0, 35, per * 2, 35)
+if barstate.islast and per > 0
+    string src = (sh_h ? "Hist: NQ 2010-2026" : "") + (sh_h and sh_v ? " | " : "") +
+         (sh_v ? "Live: " + (not ib_ok ? "needs 30m or less" : na(st_first) ? "no full day yet" : str.tostring(l_n.get(6)) + " days from " + str.format_time(st_first, "yyyy-MM-dd", NY)) : "")
+    if st_dir
+        // Rows that apply today, from the 09:30 open
+        today = rt_t >= d_start ? array.from(pocket_row(o_rt, pdh, pdl, 1), pocket_row(o_rt, pwh, pwl, 4), rel_row(), loc_row(o_rt)) : array.new<int>()
+        cell(t_dir, 0, 0, "% bullish by open", c_tx, c_hd, "Close above open. NY AM is judged at its 08:00 open, IB and RTH at 09:30. Highlighted rows apply to today's 09:30 open. Orange (yellow in the dark theme) = differs clearly from the other days in the study.")
+        int c1 = head_cells(t_dir, 1, 0, "IB")
+        int c2 = head_cells(t_dir, c1, 0, "NY AM")
+        head_cells(t_dir, c2, 0, "RTH")
+        for i = 0 to 15
+            bool on = today.includes(i)
+            cell(t_dir, 0, i + 1, d_names.get(i), c_tx, on ? c_td : c_bg)
+            pair_cells(t_dir, 1, i + 1, h_ib.get(i), d_k.get(i), d_n.get(i), i == 15)
+            pair_cells(t_dir, c1, i + 1, h_am.get(i), d_k.get(16 + i), d_n.get(16 + i))
+            pair_cells(t_dir, c2, i + 1, h_rth.get(i), d_k.get(32 + i), d_n.get(32 + i))
+        cell(t_dir, 0, 17, src, c_mt, c_hd)
+    if st_lvl
+        int cols = 1 + 2 * per
+        cell(t_lvl, 0, 0, "RTH 09:30-16:00", c_tx, c_hd, "Hit: traded at the level in RTH (IB levels from 10:30, NY AM levels from 12:00). Above: of the days it was hit, how often the 16:00 close was above the level.")
+        int c1 = head_cells(t_lvl, 1, 0, "Hit")
+        head_cells(t_lvl, c1, 0, "Above")
+        int row = 1
+        for i = 0 to 21
+            if i == 16 or i == 20
+                int q = i == 16 ? 0 : 1
+                cell(t_lvl, 0, row, "PDH or PDL", c_tx, c_bg)
+                pair_cells(t_lvl, 1, row, h_eth.get(q), p_e.get(q), p_n.get(q))
+                cell(t_lvl, 0, row + 1, "PDH and PDL", c_tx, c_bg)
+                pair_cells(t_lvl, 1, row + 1, h_bth.get(q), p_b.get(q), p_n.get(q))
+                section(t_lvl, row + 2, i == 16 ? "Full day 18:00-17:00" : "Full week", cols)
+                row += 3
+            cell(t_lvl, 0, row, l_names.get(i), c_tx, c_bg)
+            pair_cells(t_lvl, 1, row, h_hit.get(i), l_h.get(i), l_n.get(i))
+            pair_cells(t_lvl, c1, row, h_cls.get(i), l_c.get(i), l_h.get(i))
+            row += 1
+        cell(t_lvl, 0, row, "PWH or PWL", c_tx, c_bg)
+        pair_cells(t_lvl, 1, row, h_eth.get(2), p_e.get(2), p_n.get(2))
+        cell(t_lvl, 0, row + 1, "PWH and PWL", c_tx, c_bg)
+        pair_cells(t_lvl, 1, row + 1, h_bth.get(2), p_b.get(2), p_n.get(2))
+        section(t_lvl, row + 2, "After an RTH hit", cols)
+        cell(t_lvl, 0, row + 3, "PDH from above: breaks", c_tx, c_bg, "Goes 20% of an average daily range below PDH before the same distance back above. A random level: 49%.")
+        cell(t_lvl, 0, row + 4, "Asia H from below: breaks", c_tx, c_bg, "Goes 20% of an average daily range above the Asia high before the same distance back below. A random level: 52%.")
+        cell(t_lvl, 0, row + 5, "Midnight from below: rejects", c_tx, c_bg, "The 5-minute candle that hits the midnight open closes back at or below it. A random level: 50%. Live needs a 1m or 5m chart.")
+        for i = 0 to 2
+            pair_cells(t_lvl, 1, row + 3 + i, h_aft.get(i), a_k.get(i), a_n.get(i), true)
+        cell(t_lvl, 0, row + 6, src, c_mt, c_hd)

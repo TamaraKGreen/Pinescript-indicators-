@@ -1,0 +1,345 @@
+// This source code is subject to the terms of the Mozilla Public License 2.0 at https://mozilla.org/MPL/2.0/
+// © notprofessorgreen
+
+//@version=6
+indicator("Momentum & Squeeze", shorttitle = "Mom Sqz", overlay = false, max_labels_count = 500)
+
+// ===================================================================================================================
+// Inputs
+// ===================================================================================================================
+var g_R = "Ribbon (True Momentum Oscillator)"
+tmo_len = input.int(21, "Length", minval = 3, maxval = 200, group = g_R, tooltip = "Counts how many of the previous opens the close is above, minus how many it is below.")
+tmo_cal = input.int(5, "Smoothing", minval = 1, group = g_R)
+tmo_sig = input.int(3, "Signal length", minval = 1, group = g_R)
+ob_lv   = input.int(70, "Upper / lower lines at", minval = 10, maxval = 100, group = g_R)
+
+var g_Q = "Squeeze"
+sq_len  = input.int(20, "Length", minval = 2, group = g_Q)
+bb_mult = input.float(2.0, "Bollinger multiplier", minval = 0.1, step = 0.1, group = g_Q)
+kc_1    = input.float(2.0, "Keltner: wide", minval = 0.1, step = 0.1, group = g_Q, inline = "k")
+kc_2    = input.float(1.5, "normal", minval = 0.1, step = 0.1, group = g_Q, inline = "k")
+kc_3    = input.float(1.0, "tight", minval = 0.1, step = 0.1, group = g_Q, inline = "k")
+sh_dots = input.bool(true, "Squeeze dots", group = g_Q)
+sh_rel  = input.bool(true, "Mark the end of a squeeze of at least (bars)", group = g_Q, inline = "r")
+rel_min = input.int(5, "", minval = 1, group = g_Q, inline = "r", tooltip = "Only squeezes that reached at least the normal level.")
+sh_hist = input.bool(true, "Histogram, height per ATR", group = g_Q, inline = "h")
+h_mult  = input.float(25, "", minval = 1, step = 5, group = g_Q, inline = "h", tooltip = "25: momentum of 1 ATR draws a bar 25 high. Bars stop at 100.")
+
+var g_M = "Extra measure"
+ms_pick = input.string("Relative volume", "Show", options = ["Relative volume", "Rate of change", "Range filter", "VWAP", "None"], group = g_M)
+ms_all  = input.bool(true, "List all four in the status table", group = g_M)
+rv_len  = input.int(20, "Relative volume: days / bars to average", minval = 5, maxval = 100, group = g_M, tooltip = "Intraday: volume against the average at the same time of day over this many days, so quiet and busy hours are compared with themselves. Until 5 days are loaded, and on daily charts and above, against the previous bars. Shows the last closed bar.")
+rv_hi   = input.float(1.5, "Relative volume: high from", minval = 1, step = 0.1, group = g_M)
+roc_len = input.int(10, "Rate of change: length", minval = 1, group = g_M)
+rf_len  = input.int(100, "Range filter: length", minval = 2, group = g_M, inline = "f")
+rf_mult = input.float(3.0, "multiplier", minval = 0.1, step = 0.1, group = g_M, inline = "f")
+vw_anc  = input.string("Auto", "VWAP starts each", options = ["Auto", "Day", "Week", "Month", "Year"], group = g_M, tooltip = "Auto: day on intraday charts, month on daily charts, year above that.")
+sh_vw   = input.bool(true, "Draw VWAP on the main chart", group = g_M, inline = "v")
+c_vw    = input.color(#2962ff, "", group = g_M, inline = "v")
+w_vw    = input.int(1, "Width", minval = 1, maxval = 5, group = g_M, inline = "v", tooltip = "Restarts with the setting above. Needs a market with volume.")
+
+var g_H = "Higher timeframe direction"
+sh_htf  = input.bool(true, "Show strip", group = g_H)
+htf_aut = input.bool(true, "Pick the timeframe automatically", group = g_H, tooltip = "Up to 5m: 1h. Up to 30m: 4h. Other intraday: day. Daily: week. Weekly: month. Monthly: 12 months.")
+htf_in  = input.timeframe("240", "Otherwise use", group = g_H)
+
+var g_C = "Timeframe continuity"
+tf_on1  = input.bool(true, "", group = g_C, inline = "1")
+tf_1    = input.timeframe("15", "", group = g_C, inline = "1")
+tf_on2  = input.bool(true, "", group = g_C, inline = "1")
+tf_2    = input.timeframe("60", "", group = g_C, inline = "1")
+tf_on3  = input.bool(true, "", group = g_C, inline = "2")
+tf_3    = input.timeframe("240", "", group = g_C, inline = "2")
+tf_on4  = input.bool(true, "", group = g_C, inline = "2")
+tf_4    = input.timeframe("1D", "", group = g_C, inline = "2")
+tf_on5  = input.bool(true, "", group = g_C, inline = "3")
+tf_5    = input.timeframe("1W", "", group = g_C, inline = "3")
+tf_on6  = input.bool(false, "", group = g_C, inline = "3")
+tf_6    = input.timeframe("1M", "", group = g_C, inline = "3", tooltip = "The chart's own timeframe is always the first row. Timeframes below it are left out.")
+
+var g_D = "Display"
+c_up    = input.color(#089981, "Up", group = g_D, inline = "c")
+c_dn    = input.color(#f23645, "Down", group = g_D, inline = "c")
+c_vol   = input.color(#2962ff, "Volume", group = g_D, inline = "c")
+c_s1    = input.color(#f7c948, "Squeeze: wide", group = g_D, inline = "s")
+c_s2    = input.color(#f57c00, "normal", group = g_D, inline = "s")
+c_s3    = input.color(#b71c1c, "tight", group = g_D, inline = "s")
+sh_sl   = input.bool(true, "Strip labels", group = g_D, inline = "l")
+sl_size = input.string("Small", "", options = ["Tiny", "Small", "Normal", "Large"], group = g_D, inline = "l")
+sl_col  = input.color(#000000, "", group = g_D, inline = "l", tooltip = "Names of the two strips under the ribbon. Pick a light color on a dark chart.")
+t_where = input.string("Main chart", "Show tables on", options = ["Main chart", "Indicator pane"], group = g_D)
+sh_st   = input.bool(true, "Status table", group = g_D, inline = "t1")
+st_pos  = input.string("Bottom right", "", options = ["Top left", "Top center", "Top right", "Middle left", "Middle right", "Bottom left", "Bottom center", "Bottom right"], group = g_D, inline = "t1")
+sh_ct   = input.bool(true, "Continuity table", group = g_D, inline = "t2")
+ct_pos  = input.string("Top right", "", options = ["Top left", "Top center", "Top right", "Middle left", "Middle right", "Bottom left", "Bottom center", "Bottom right"], group = g_D, inline = "t2")
+t_theme = input.string("Light", "Table theme", options = ["Light", "Dark"], group = g_D)
+t_size  = input.string("Small", "Table text size", options = ["Tiny", "Small", "Normal"], group = g_D)
+
+// ===================================================================================================================
+// Calculations
+// ===================================================================================================================
+tmo() =>
+    float s = 0
+    for i = 1 to tmo_len - 1
+        s += nz(math.sign(close - open[i]))
+    float main = ta.ema(ta.ema(100 * s / (tmo_len - 1), tmo_cal), tmo_sig)
+    [main, ta.ema(main, tmo_sig)]
+
+// 0 = no squeeze, 1 = wide, 2 = normal, 3 = tight
+squeeze() =>
+    float bb = bb_mult * ta.stdev(close, sq_len)
+    float kc = ta.sma(ta.tr(true), sq_len)
+    bb < kc_3 * kc ? 3 : bb < kc_2 * kc ? 2 : bb < kc_1 * kc ? 1 : 0
+
+// Momentum and squeeze of the last CLOSED bar. The [1] is what makes lookahead_on safe below: no future data, no repainting.
+htf() =>
+    [m, s] = tmo()
+    int q = squeeze()
+    [m[1], s[1], q[1]]
+
+[mom, sig] = tmo()
+int   sq    = squeeze()
+float atr   = ta.atr(sq_len)
+float mid   = (math.avg(ta.highest(high, sq_len), ta.lowest(low, sq_len)) + ta.sma(close, sq_len)) / 2
+float sqm   = ta.linreg(close - mid, sq_len, 0) / atr
+float hist  = math.max(-100, math.min(100, sqm * h_mult))
+float gap   = mom - sig
+bool  build = math.abs(gap) > math.abs(nz(gap[1]))
+
+// Bars in the current squeeze, and since the last one ended
+var int sq_n  = 0
+var int sq_mx = 0      // tightest level it reached
+var int off_n = na
+bool ended = sq == 0 and nz(sq[1]) > 0
+int  lasted = nz(sq_n[1])
+bool mark   = ended and lasted >= rel_min and nz(sq_mx[1]) >= 2 and barstate.isconfirmed
+sq_n  := sq > 0 ? sq_n + 1 : 0
+sq_mx := sq > 0 ? math.max(sq_mx, sq) : 0
+off_n := sq > 0 ? na : ended ? 0 : off_n + 1
+
+// Relative volume, closed bars only
+type Slot
+    array<float> v
+var map<int, Slot> slots = map.new<int, Slot>()
+var float rvol = na
+var bool  rv_tod = false      // compared with the same time of day, not with the previous bars
+bool  has_vol = ta.cum(nz(volume)) > 0
+float vol_av  = ta.sma(nz(volume), rv_len)[1]
+if barstate.isconfirmed and has_vol
+    float av = vol_av
+    rv_tod := false
+    if timeframe.isintraday
+        int key = hour * 3600 + minute * 60 + second
+        if not slots.contains(key)
+            slots.put(key, Slot.new(array.new<float>()))
+        Slot s = slots.get(key)
+        if s.v.size() >= 5
+            av := s.v.avg()
+            rv_tod := true
+        s.v.push(nz(volume))
+        if s.v.size() > rv_len
+            s.v.shift()
+    rvol := av > 0 ? nz(volume) / av : na
+
+float roc = ta.roc(close, roc_len)
+
+// Range filter: only follows price once it has moved more than a smoothed average bar-to-bar change x the multiplier
+float rf_rng = ta.ema(ta.ema(math.abs(close - close[1]), rf_len), rf_len * 2 - 1) * rf_mult
+var float rf  = na
+var int   rfd = 0
+rf  := na(rf_rng) ? na : na(rf) ? close : close > rf ? math.max(rf, close - rf_rng) : math.min(rf, close + rf_rng)
+rfd := rf > rf[1] ? 1 : rf < rf[1] ? -1 : rfd
+
+string anc = vw_anc != "Auto" ? vw_anc : timeframe.isintraday ? "Day" : timeframe.isdaily ? "Month" : "Year"
+bool  new_anc = timeframe.change(anc == "Day" ? "1D" : anc == "Week" ? "1W" : anc == "Month" ? "1M" : "12M")
+float vwap  = ta.vwap(hlc3, new_anc)
+float vw_d  = has_vol ? (close - vwap) / atr : na
+
+// Higher timeframes
+int chart_s = timeframe.in_seconds()
+up_to(string tf) => timeframe.in_seconds(tf) >= chart_s
+string tf_auto = chart_s <= 300 ? "60" : chart_s <= 1800 ? "240" : chart_s < 86400 ? "1D" : chart_s < 604800 ? "1W" : timeframe.isweekly ? "1M" : "12M"
+string tf_h = htf_aut or not up_to(htf_in) ? tf_auto : htf_in
+safe(string tf) => up_to(tf) ? tf : timeframe.period
+[h_m, h_s, _] = request.security(syminfo.tickerid, tf_h, htf(), lookahead = barmerge.lookahead_on)
+[m1, s1, q1] = request.security(syminfo.tickerid, safe(tf_1), htf(), lookahead = barmerge.lookahead_on)
+[m2, s2, q2] = request.security(syminfo.tickerid, safe(tf_2), htf(), lookahead = barmerge.lookahead_on)
+[m3, s3, q3] = request.security(syminfo.tickerid, safe(tf_3), htf(), lookahead = barmerge.lookahead_on)
+[m4, s4, q4] = request.security(syminfo.tickerid, safe(tf_4), htf(), lookahead = barmerge.lookahead_on)
+[m5, s5, q5] = request.security(syminfo.tickerid, safe(tf_5), htf(), lookahead = barmerge.lookahead_on)
+[m6, s6, q6] = request.security(syminfo.tickerid, safe(tf_6), htf(), lookahead = barmerge.lookahead_on)
+
+// Open of each timeframe's current candle, taken from the chart's own bars. Empty until the chart has loaded its start.
+tf_open(string tf) =>
+    var float o = na
+    if timeframe.change(tf) and bar_index > 0
+        o := open
+    o
+float o1 = tf_open(safe(tf_1))
+float o2 = tf_open(safe(tf_2))
+float o3 = tf_open(safe(tf_3))
+float o4 = tf_open(safe(tf_4))
+float o5 = tf_open(safe(tf_5))
+float o6 = tf_open(safe(tf_6))
+
+int h_dir = na(h_m) or na(h_s) ? 0 : int(math.sign(h_m - h_s))
+
+// ===================================================================================================================
+// Plots
+// ===================================================================================================================
+color c_none = color.new(color.gray, 60)
+dir_col(float d) => d > 0 ? c_up : d < 0 ? c_dn : color.gray
+
+hline(0, "Zero", color.new(color.gray, 40), hline.style_solid)
+hline(ob_lv, "Upper line", color.new(color.gray, 50), hline.style_dotted)
+hline(-ob_lv, "Lower line", color.new(color.gray, 50), hline.style_dotted)
+
+bool h_build = math.abs(hist) >= math.abs(nz(hist[1]))
+plot(sh_hist ? hist : na, "Squeeze momentum", color.new(dir_col(hist), h_build ? 45 : 75), 3, plot.style_histogram)
+p_m = plot(mom, "TMO", color.new(dir_col(gap), build ? 0 : 45), 2)
+p_s = plot(sig, "TMO signal", color.new(dir_col(gap), build ? 30 : 65), 1)
+fill(p_m, p_s, color.new(dir_col(gap), build ? 30 : 70), "Ribbon")
+
+color sq_col = sq == 3 ? c_s3 : sq == 2 ? c_s2 : sq == 1 ? c_s1 : c_none
+plot(sh_dots ? 115 : na, "Squeeze dots", sq_col, 2, plot.style_circles, display = display.pane)
+if sh_rel and mark
+    label.new(bar_index, 120, "◆\n" + str.tostring(lasted), style = label.style_label_down, color = #00000000, textcolor = color.gray,
+         size = size.tiny, text_font_family = font.family_monospace, tooltip = "Squeeze ended after " + str.tostring(lasted) + " bars")
+
+color ms_col = switch ms_pick
+    "Relative volume" => na(rvol) ? c_none : color.new(c_vol, rvol >= rv_hi ? 0 : rvol >= 1 ? 45 : 80)
+    "Rate of change"  => color.new(dir_col(roc), math.abs(roc) >= math.abs(nz(roc[1])) ? 0 : 55)
+    "Range filter"    => dir_col(rfd)
+    "VWAP"            => na(vw_d) ? c_none : dir_col(vw_d)
+    => color(na)
+plot(ms_pick != "None" ? -115 : na, "Extra measure", ms_col, 5, plot.style_linebr, display = display.pane)
+plot(sh_htf ? -145 : na, "Higher timeframe direction", h_dir == 0 ? c_none : dir_col(h_dir), 5, plot.style_linebr, display = display.pane)
+
+// No line between the end of one VWAP and the start of the next
+plot(sh_vw and has_vol ? vwap : na, "VWAP", new_anc ? color(na) : c_vw, w_vw, force_overlay = true)
+
+// ===================================================================================================================
+// Tables
+// ===================================================================================================================
+tf_name(string tf) =>
+    int s = timeframe.in_seconds(tf)
+    s < 60 ? str.tostring(s) + "s" : s < 3600 ? str.tostring(s / 60) + "m" : s < 86400 ? str.tostring(s / 3600.0, "#.##") + "h" :
+         s < 604800 ? str.tostring(s / 86400) + "D" : s < 2592000 and s % 604800 == 0 ? str.tostring(s / 604800) + "W" : str.tostring(math.round(s / 2628003.0)) + "M"
+
+table_pos(string s) =>
+    switch s
+        "Top left"      => position.top_left
+        "Top center"    => position.top_center
+        "Top right"     => position.top_right
+        "Middle left"   => position.middle_left
+        "Middle right"  => position.middle_right
+        "Bottom center" => position.bottom_center
+        "Bottom right"  => position.bottom_right
+        => position.bottom_left
+
+bool  light = t_theme == "Light"
+color t_bg  = light ? #ffffff : #131722
+color t_hd  = light ? #e0e3eb : #2a2e39
+color t_bd  = light ? #b2b5be : #363a45
+color t_tx  = light ? #131722 : #d1d4dc
+color t_mt  = light ? #6a6d78 : #9598a1
+color t_up  = light ? #00695c : #26a69a
+color t_dn  = light ? #c62828 : #ff6b78
+string t_sz = t_size == "Tiny" ? size.tiny : t_size == "Small" ? size.small : size.normal
+
+cell(table t, int c, int r, string txt, color tc, color bg, string tip = "") =>
+    t.cell(c, r, txt, text_color = tc, bgcolor = bg, text_size = t_sz, text_font_family = font.family_monospace,
+         text_halign = text.align_left, tooltip = tip)
+dir_txt(float d) => d > 0 ? "▲ Up" : d < 0 ? "▼ Down" : "-"
+dir_tc(float d)  => d > 0 ? t_up : d < 0 ? t_dn : t_mt
+sq_txt(int q)    => q == 3 ? "Tight" : q == 2 ? "Normal" : q == 1 ? "Wide" : "-"
+
+new_table(string pos, int cols, int rows) =>
+    if t_where == "Main chart"
+        table.new(table_pos(pos), cols, rows, border_width = 1, border_color = t_bd, force_overlay = true)
+    else
+        table.new(table_pos(pos), cols, rows, border_width = 1, border_color = t_bd)
+var table t_st = new_table(st_pos, 2, 7)
+var table t_ct = new_table(ct_pos, 4, 9)
+
+st_row(int r, string name, string txt, color tc, string tip = "") =>
+    cell(t_st, 0, r, name, t_tx, t_hd, tip)
+    cell(t_st, 1, r, txt, tc, t_bg)
+
+above(string tf) => timeframe.in_seconds(tf) > chart_s
+
+// One timeframe. Returns [shown, candle direction, momentum direction]
+ct_row(int r, bool show, string tf, float o, float m, float s, int q) =>
+    float dc = math.sign(close - o)
+    float dm = math.sign(m - s)
+    if show
+        cell(t_ct, 0, r, tf_name(tf), t_tx, t_hd)
+        cell(t_ct, 1, r, dir_txt(dc), dir_tc(dc), t_bg)
+        cell(t_ct, 2, r, dir_txt(dm), dir_tc(dm), t_bg)
+        cell(t_ct, 3, r, sq_txt(q), nz(q) > 0 ? t_tx : t_mt, t_bg)
+    [show ? 1 : 0, dc, dm]
+
+summary(int c, int r, int up, int dn, int n) =>
+    cell(t_ct, c, r, n == 0 ? "-" : up == n ? "All up" : dn == n ? "All down" : str.tostring(up) + " up " + str.tostring(dn) + " dn",
+         n > 0 and up == n ? t_up : n > 0 and dn == n ? t_dn : t_mt, t_hd)
+
+if barstate.islast
+    if sh_st
+        st_row(0, "Momentum", dir_txt(gap) + (build ? ", building" : ", fading"), dir_tc(gap), "TMO against its signal line, and whether the gap is widening.")
+        st_row(1, "Squeeze", sq > 0 ? sq_txt(sq) + ", " + str.tostring(sq_n) + " bars" : na(off_n) ? "Off" : "Off, " + str.tostring(off_n + 1) + " bars", sq > 0 ? t_tx : t_mt, "How tight the Bollinger Bands sit inside the Keltner Channels, and for how long.")
+        int r = 2
+        if ms_pick == "Relative volume" or ms_all
+            st_row(r, "Rel. volume", na(rvol) ? "No volume data" : (rvol >= rv_hi ? "High, " : "") + str.tostring(rvol, "0.00") + "x " + (rv_tod ? "usual at this time" : str.tostring(rv_len) + "-bar average"), rvol >= 1 ? t_tx : t_mt, "Volume of the last closed bar against its average at the same time of day over the last " + str.tostring(rv_len) + " days, or against the previous " + str.tostring(rv_len) + " bars on daily charts and above. 1.00x is normal.")
+            r += 1
+        if ms_pick == "Rate of change" or ms_all
+            st_row(r, "Rate of change", str.tostring(roc, "+0.00;-0.00") + "% in " + str.tostring(roc_len) + " bars", dir_tc(roc), "How far price has moved from the close " + str.tostring(roc_len) + " bars ago.")
+            r += 1
+        if ms_pick == "Range filter" or ms_all
+            st_row(r, "Range filter", dir_txt(rfd), dir_tc(rfd), "Trend after ignoring moves smaller than a smoothed average bar-to-bar change x " + str.tostring(rf_mult) + ".")
+            r += 1
+        if ms_pick == "VWAP" or ms_all
+            st_row(r, "VWAP", na(vw_d) ? "No volume data" : "Price " + str.tostring(math.abs(close - vwap), format.mintick) + (vw_d >= 0 ? " above " : " below ") + str.lower(anc) + " VWAP", na(vw_d) ? t_mt : dir_tc(vw_d), na(vw_d) ? "" : "Distance from the average price weighted by volume, counted from the start of the " + str.lower(anc) + ". Now " + str.tostring(math.abs(vw_d), "0.0") + " average bar ranges (ATR).")
+            r += 1
+        if sh_htf
+            st_row(r, tf_name(tf_h) + " direction", dir_txt(h_dir), dir_tc(h_dir), "TMO against its signal line on the last closed bar of that timeframe.")
+    if sh_ct
+        cell(t_ct, 0, 0, "TF", t_tx, t_hd)
+        cell(t_ct, 1, 0, "Candle", t_tx, t_hd, "Price now against the open of that timeframe's current candle. Moves with price.")
+        cell(t_ct, 2, 0, "Momentum", t_tx, t_hd, "TMO against its signal line on that timeframe's last closed bar, which does not repaint. The first row is this chart, live like the ribbon.")
+        cell(t_ct, 3, 0, "Squeeze", t_tx, t_hd, "On that timeframe's last closed bar. The first row is this chart, live.")
+        int n = 0
+        int cu = 0
+        int cd = 0
+        int mu = 0
+        int md = 0
+        for i = 0 to 6
+            [k, dc, dm] = switch i
+                0 => ct_row(1, true, timeframe.period, open, mom, sig, sq)
+                1 => ct_row(n + 1, tf_on1 and above(tf_1), tf_1, o1, m1, s1, q1)
+                2 => ct_row(n + 1, tf_on2 and above(tf_2), tf_2, o2, m2, s2, q2)
+                3 => ct_row(n + 1, tf_on3 and above(tf_3), tf_3, o3, m3, s3, q3)
+                4 => ct_row(n + 1, tf_on4 and above(tf_4), tf_4, o4, m4, s4, q4)
+                5 => ct_row(n + 1, tf_on5 and above(tf_5), tf_5, o5, m5, s5, q5)
+                => ct_row(n + 1, tf_on6 and above(tf_6), tf_6, o6, m6, s6, q6)
+            if k == 1
+                n  += 1
+                cu += dc > 0 ? 1 : 0
+                cd += dc < 0 ? 1 : 0
+                mu += dm > 0 ? 1 : 0
+                md += dm < 0 ? 1 : 0
+        cell(t_ct, 0, n + 1, "All", t_tx, t_hd)
+        summary(1, n + 1, cu, cd, n)
+        summary(2, n + 1, mu, md, n)
+        cell(t_ct, 3, n + 1, "", t_tx, t_hd)
+
+// Name the strips
+var label l_ms = na
+var label l_h  = na
+string sl_sz = sl_size == "Tiny" ? size.tiny : sl_size == "Small" ? size.small : sl_size == "Normal" ? size.normal : size.large
+if barstate.islast
+    label.delete(l_ms)
+    label.delete(l_h)
+    if sh_sl and ms_pick != "None"
+        l_ms := label.new(bar_index + 1, -115, ms_pick, style = label.style_label_left, color = #00000000, textcolor = sl_col, size = sl_sz, text_font_family = font.family_monospace)
+    if sh_sl and sh_htf
+        l_h := label.new(bar_index + 1, -145, tf_name(tf_h) + " direction", style = label.style_label_left, color = #00000000, textcolor = sl_col, size = sl_sz, text_font_family = font.family_monospace)

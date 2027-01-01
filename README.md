@@ -2,9 +2,10 @@
 
 TradingView indicators for NQ / ES / GC, most with statistics tables built from the research in
 [`nq-futures-stats-research`](https://github.com/TamaraKGreen/nq-futures-stats-research). Paste a `.txt` file into the
-Pine Editor. The volatility indicators have publishing guides in `Volatility and options/TradingView guides/`.
+Pine Editor. The volatility indicators have publishing guides in `Volatility and options/TradingView guides/`; other guides are
+linked in the tables below.
 
-**93 indicators in 8 folders.** Each table lists the file, the title it shows in TradingView, and its Pine version.
+**95 indicators in 8 folders.** Each table lists the file, the title it shows in TradingView, and its Pine version.
 For where each one's numbers come from, and which have since been corrected by the research, see
 [`STATUS.md`](https://github.com/TamaraKGreen/nq-futures-stats-research/blob/main/STATUS.md) in the research repo.
 
@@ -96,7 +97,7 @@ For where each one's numbers come from, and which have since been corrected by t
 | [`Time based ranges with stats.txt`](<Time-based ranges and hourly/Time based ranges with stats.txt>) | Time based ranges with stats | v5 |
 | [`Time based retracement by DOW - stats.txt`](<Time-based ranges and hourly/Time based retracement by DOW - stats.txt>) | Time based retracement by DOW - stats | v5 |
 
-## Levels, pivots and VWAP (9)
+## Levels, pivots and VWAP (10)
 
 | File | Title in TradingView | Pine |
 |---|---|---|
@@ -107,6 +108,7 @@ For where each one's numbers come from, and which have since been corrected by t
 | [`Ceilings and Floors - Volume Profile and Options Levels.txt`](<Levels, pivots and VWAP/Ceilings and Floors - Volume Profile and Options Levels.txt>) | Ceilings & Floors: Volume Profile + Options Levels ([publishing guide](<Levels, pivots and VWAP/Ceilings and Floors - publishing guide.md>)) | v6 |
 | [`MTF OHLC Lines with Breakout & Retracement Labels.txt`](<Levels, pivots and VWAP/MTF OHLC Lines with Breakout & Retracement Labels.txt>) | MTF OHLC Lines with Breakout, Retracement & Fibs | v6 |
 | [`MTF OHLC retracement stats.txt`](<Levels, pivots and VWAP/MTF OHLC retracement stats.txt>) | MTF OHLC stats | v5 |
+| [`Session and HTF Key Levels.txt`](<Levels, pivots and VWAP/Session and HTF Key Levels.txt>) | Session & HTF Key Levels | v6 |
 | [`Statistical VWAP study Session and RTH VWAP.txt`](<Levels, pivots and VWAP/Statistical VWAP study Session and RTH VWAP.txt>) | Session & RTH VWAP | v5 |
 | [`VP History Widget.txt`](<Levels, pivots and VWAP/VP History Widget.txt>) | VP History Widget | v5 |
 
@@ -123,7 +125,7 @@ For where each one's numbers come from, and which have since been corrected by t
 | [`Pivot Order Blocks.txt`](<ICT and market structure/Pivot Order Blocks.txt>) | Pivot Order Blocks - Lines | v6 |
 | [`Sweep, CISD, MTF FVG & Key Levels.txt`](<ICT and market structure/Sweep, CISD, MTF FVG & Key Levels.txt>) | Sweep · CISD · FVG · Key Levels | v6 |
 
-## Systems, oscillators and regime (13)
+## Systems, oscillators and regime (14)
 
 | File | Title in TradingView | Pine |
 |---|---|---|
@@ -137,6 +139,7 @@ For where each one's numbers come from, and which have since been corrected by t
 | [`Leptokurtic Directional Bias.txt`](<Systems, oscillators and regime/Leptokurtic Directional Bias.txt>) | Leptokurtic Directional Bias | v5 |
 | [`MTF Bollinger Bands Trend Stop.txt`](<Systems, oscillators and regime/MTF Bollinger Bands Trend Stop.txt>) | MTF Bollinger Bands Trend Stop | v5 |
 | [`MTF HTF market analysis toolkit.txt`](<Systems, oscillators and regime/MTF HTF market analysis toolkit.txt>) | MTF market analysis toolkit | v6 |
+| [`Momentum and Squeeze.txt`](<Systems, oscillators and regime/Momentum and Squeeze.txt>) | Momentum & Squeeze ([publishing guide](<Systems, oscillators and regime/Momentum and Squeeze - publishing guide.md>)) | v6 |
 | [`Oscillator Suite.txt`](<Systems, oscillators and regime/Oscillator Suite.txt>) | Oscillator Suite | v5 |
 | [`Reversal Breakout System Outside Inside Bar with Stats.txt`](<Systems, oscillators and regime/Reversal Breakout System Outside Inside Bar with Stats.txt>) | Reversal Breakout System | v6 |
 | [`TTM Squeeze Divergence.txt`](<Systems, oscillators and regime/TTM Squeeze Divergence.txt>) | TTM Squeeze divergence | v6 |
@@ -149,6 +152,10 @@ Edit the generator, not the file, and re-run it after the session research chang
 The statistics tables in `Levels, pivots and VWAP/Daily Floor Pivots.txt` are written by
 `research/pivots/indicator_tables.py` in the research repo (`python3 research/pivots/indicator_tables.py "<path to
 Daily Floor Pivots.txt>"`). It replaces everything from the `TABLE 1` banner to the end of the file.
+
+The historic numbers in `Levels, pivots and VWAP/Session and HTF Key Levels.txt` are the `h_...` arrays printed by
+`research/stats/key_levels_tables.py` in the research repo, from its session direction and level hits studies (NQ, June
+2010 to 9 Dec 2026). Paste them in after a re-run. The live numbers are counted on the chart.
 
 `Time-based ranges and hourly/Forming Range Odds.txt` is written by `research/ranges/break_context/build_pine_forming.py`
 from the forming-range study (research README section 16). For the range forming now (15m, 30m, 1h, 4h, IB, RTH,
