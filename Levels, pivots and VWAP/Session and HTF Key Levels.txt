@@ -2,11 +2,11 @@
 // © notprofessorgreen
 
 //@version=6
-indicator("Session & HTF Key Levels", shorttitle = "Key Levels", overlay = true, max_lines_count = 100, max_labels_count = 100)
+indicator("Session & HTF Key Levels", shorttitle = "Key Levels", overlay = true, max_lines_count = 100, max_labels_count = 100, max_boxes_count = 10)
 
 // Previous day and week high / low, their golden pockets (0.5-0.618 of the range, as in the floor pivot analysis) and
 // the middle of each pocket, Asia / London / NY AM high / low, midnight open and the NY initial balance.
-// - Everything is drawn with lines and monospace labels; nothing is plotted.
+// - Levels are lines, golden pockets are boxes, labels are monospace; nothing is plotted.
 // - Each session shows its most recent occurrence: it updates live while the session is open, then holds until the
 //   same session starts again. Session lines start at the bar that made the high or low.
 // - Previous day / week come from the symbol's own daily and weekly bars (18:00-17:00 ET for CME futures).
@@ -23,9 +23,11 @@ c_pw    = input.color(#f23645, "", group = g_H, inline = "pw")
 
 var g_G = "Golden pocket"
 sh_gpd  = input.bool(true, "Previous day", group = g_G, inline = "gd")
-c_gpd   = input.color(#d4af37, "", group = g_G, inline = "gd")
+c_gpd   = input.color(color.yellow, "", group = g_G, inline = "gd")
 sh_gpw  = input.bool(true, "Previous week", group = g_G, inline = "gw")
-c_gpw   = input.color(#a67c00, "", group = g_G, inline = "gw")
+c_gpw   = input.color(color.purple, "", group = g_G, inline = "gw")
+c_gpo   = input.color(color.gray, "Outline and middle line", group = g_G)
+gp_tr   = input.int(80, "Fill transparency", minval = 0, maxval = 100, group = g_G)
 sh_mid  = input.bool(true, "Middle (50%) of the pocket", group = g_G)
 gp_a    = input.float(0.5, "Pocket from", minval = 0, maxval = 1, step = 0.001, group = g_G, inline = "r")
 gp_b    = input.float(0.618, "to", minval = 0, maxval = 1, step = 0.001, group = g_G, inline = "r")
@@ -66,6 +68,8 @@ type Level
     string name
     color  col
     string style
+    color  txt_col
+    bool   draw
 
 // [1] with lookahead_on returns the last completed bar on both historical and live bars, without repainting
 [pdh, pdl, d_start] = request.security(syminfo.tickerid, "D", [high[1], low[1], time], lookahead = barmerge.lookahead_on)
@@ -105,14 +109,25 @@ if hr == 0 and nz(hr[1], -1) != 0
 // ===================================================================================================================
 // Drawing
 // ===================================================================================================================
+var array<line>  lines  = array.new<line>()
+var array<label> labels = array.new<label>()
+var array<box>   boxes  = array.new<box>()
+
 add(array<Level> a, bool show, float price, int x1, string name, color col, string style = line.style_solid) =>
     if show and not na(price) and not na(x1)
-        a.push(Level.new(price, x1, name, col, style))
+        a.push(Level.new(price, x1, name, col, style, col, true))
 
-add_pocket(array<Level> a, bool show, float h, float l, int x1, string pre, color col) =>
-    add(a, show, fib(h, l, gp_a), x1, pre + " GP " + str.tostring(gp_a, "0.0##"), col)
-    add(a, show, fib(h, l, gp_b), x1, pre + " GP " + str.tostring(gp_b, "0.0##"), col)
-    add(a, show and sh_mid, fib(h, l, (gp_a + gp_b) / 2), x1, pre + " GP 50%", col, line.style_dashed)
+// The pocket's edges are the box itself, so they only add a label; the middle adds a line and a label
+add_pocket(array<Level> a, bool show, float h, float l, int x1, int x2, string pre, color col) =>
+    if show and not na(h) and not na(l) and not na(x1)
+        float ya = fib(h, l, gp_a)
+        float yb = fib(h, l, gp_b)
+        boxes.push(box.new(x1, math.max(ya, yb), x2, math.min(ya, yb), xloc = xloc.bar_time, border_color = c_gpo,
+             border_width = width, bgcolor = color.new(col, gp_tr)))
+        a.push(Level.new(ya, x1, pre + " GP " + str.tostring(gp_a, "0.0##"), c_gpo, line.style_solid, col, false))
+        a.push(Level.new(yb, x1, pre + " GP " + str.tostring(gp_b, "0.0##"), c_gpo, line.style_solid, col, false))
+        if sh_mid
+            a.push(Level.new((ya + yb) / 2, x1, pre + " GP 50%", c_gpo, line.style_dashed, col, true))
 
 int  tf_s    = timeframe.in_seconds()
 bool sess_ok = timeframe.isintraday and tf_s <= 3600
@@ -123,24 +138,26 @@ string size_ = switch lbl_sz
     "Large"  => size.large
     => size.small
 
-var array<line>  lines  = array.new<line>()
-var array<label> labels = array.new<label>()
-
 if barstate.islast
     for ln in lines
         line.delete(ln)
     for lb in labels
         label.delete(lb)
+    for bx in boxes
+        box.delete(bx)
     lines.clear()
     labels.clear()
+    boxes.clear()
+
+    int x2 = time + ext * tf_s * 1000
 
     array<Level> lv = array.new<Level>()
     add(lv, sh_pd, pdh, d_start, "PDH", c_pd)
     add(lv, sh_pd, pdl, d_start, "PDL", c_pd)
     add(lv, sh_pw, pwh, w_start, "PWH", c_pw)
     add(lv, sh_pw, pwl, w_start, "PWL", c_pw)
-    add_pocket(lv, sh_gpd, pdh, pdl, d_start, "PD", c_gpd)
-    add_pocket(lv, sh_gpw, pwh, pwl, w_start, "PW", c_gpw)
+    add_pocket(lv, sh_gpd, pdh, pdl, d_start, x2, "PD", c_gpd)
+    add_pocket(lv, sh_gpw, pwh, pwl, w_start, x2, "PW", c_gpw)
     add(lv, sh_as and sess_ok, as_h, as_ht, "Asia H", c_as)
     add(lv, sh_as and sess_ok, as_l, as_lt, "Asia L", c_as)
     add(lv, sh_ln and sess_ok, ln_h, ln_ht, "London H", c_ln)
@@ -151,7 +168,6 @@ if barstate.islast
     add(lv, sh_ib and ib_ok, ib_l, ib_lt, "IB L", c_ib)
     add(lv, sh_mo and sess_ok, mo, mo_t, "Midnight Open", c_mo, line.style_dotted)
 
-    int x2 = time + ext * tf_s * 1000
     array<float> prices = array.new<float>()
     for v in lv
         prices.push(v.price)
@@ -163,13 +179,14 @@ if barstate.islast
     int   indent  = 0
     for i in prices.sort_indices()
         Level v = lv.get(i)
-        lines.push(line.new(v.x1, v.price, x2, v.price, xloc = xloc.bar_time, color = v.col, style = v.style, width = width))
+        if v.draw
+            lines.push(line.new(v.x1, v.price, x2, v.price, xloc = xloc.bar_time, color = v.col, style = v.style, width = width))
         if sh_lbl
             string txt = v.name + (sh_px ? " " + str.tostring(v.price, format.mintick) : "")
             if na(last_px) or v.price - last_px > min_gap
                 indent := 0
             labels.push(label.new(x2, v.price, str.repeat(" ", indent) + txt, xloc = xloc.bar_time,
-                 style = label.style_label_left, color = #00000000, textcolor = v.col, size = size_,
+                 style = label.style_label_left, color = #00000000, textcolor = v.txt_col, size = size_,
                  textalign = text.align_left, text_font_family = font.family_monospace))
             indent  += str.length(txt) + 2
             last_px := v.price
