@@ -6,7 +6,8 @@ indicator("Session & HTF Key Levels", shorttitle = "Key Levels", overlay = true,
 
 // Previous day and week high / low, their golden pockets (0.5-0.618 of the range, as in the floor pivot analysis) and
 // the middle of each pocket, Asia / London / NY AM high / low, midnight open and the NY initial balance.
-// - Levels are lines, golden pockets are boxes, labels are monospace; nothing is plotted.
+// - Levels are lines, golden pockets and the initial balance are boxes, labels are monospace; nothing is plotted.
+// - The initial balance box builds live; its high / low lines extend from the box once the session has closed.
 // - Each session shows its most recent occurrence: it updates live while the session is open, then holds until the
 //   same session starts again. Session lines start at the bar that made the high or low.
 // - Previous day / week come from the symbol's own daily and weekly bars (18:00-17:00 ET for CME futures).
@@ -48,6 +49,7 @@ c_ny    = input.color(color.fuchsia, "", group = g_S, inline = "ny")
 sh_ib   = input.bool(true, "NY IB", group = g_S, inline = "ib")
 s_ib    = input.session("0930-1030", "", group = g_S, inline = "ib")
 c_ib    = input.color(color.gray, "", group = g_S, inline = "ib")
+ib_tr   = input.int(85, "NY IB fill transparency", minval = 0, maxval = 100, group = g_S)
 sh_mo   = input.bool(true, "Midnight open", group = g_S, inline = "mo")
 c_mo    = input.color(#7e57c2, "", group = g_S, inline = "mo")
 
@@ -97,7 +99,16 @@ session_range(string sess) =>
 [as_h, as_l, as_ht, as_lt] = session_range(s_as)
 [ln_h, ln_l, ln_ht, ln_lt] = session_range(s_ln)
 [ny_h, ny_l, ny_ht, ny_lt] = session_range(s_ny)
-[ib_h, ib_l, ib_ht, ib_lt] = session_range(s_ib)
+[ib_h, ib_l, _, _] = session_range(s_ib)
+
+// Start and end of the initial balance box (the end moves with each bar until the session closes)
+var int ib_s = na
+var int ib_e = na
+bool ib_in = not na(time(timeframe.period, s_ib, tz))
+if ib_in and not ib_in[1]
+    ib_s := time
+if ib_in
+    ib_e := time_close
 
 var float mo   = na
 var int   mo_t = na
@@ -113,9 +124,9 @@ var array<line>  lines  = array.new<line>()
 var array<label> labels = array.new<label>()
 var array<box>   boxes  = array.new<box>()
 
-add(array<Level> a, bool show, float price, int x1, string name, color col, string style = line.style_solid) =>
+add(array<Level> a, bool show, float price, int x1, string name, color col, string style = line.style_solid, bool draw = true) =>
     if show and not na(price) and not na(x1)
-        a.push(Level.new(price, x1, name, col, style, col, true))
+        a.push(Level.new(price, x1, name, col, style, col, draw))
 
 // The pocket's edges are the box itself, so they only add a label; the middle adds a line and a label
 add_pocket(array<Level> a, bool show, float h, float l, int x1, int x2, string pre, color col) =>
@@ -164,8 +175,11 @@ if barstate.islast
     add(lv, sh_ln and sess_ok, ln_l, ln_lt, "London L", c_ln)
     add(lv, sh_ny and sess_ok, ny_h, ny_ht, "NY AM H", c_ny)
     add(lv, sh_ny and sess_ok, ny_l, ny_lt, "NY AM L", c_ny)
-    add(lv, sh_ib and ib_ok, ib_h, ib_ht, "IB H", c_ib)
-    add(lv, sh_ib and ib_ok, ib_l, ib_lt, "IB L", c_ib)
+    if sh_ib and ib_ok and not na(ib_s)
+        boxes.push(box.new(ib_s, ib_h, ib_e, ib_l, xloc = xloc.bar_time, border_color = c_ib, border_width = width,
+             bgcolor = color.new(c_ib, ib_tr)))
+    add(lv, sh_ib and ib_ok, ib_h, ib_e, "IB H", c_ib, draw = not ib_in)
+    add(lv, sh_ib and ib_ok, ib_l, ib_e, "IB L", c_ib, draw = not ib_in)
     add(lv, sh_mo and sess_ok, mo, mo_t, "Midnight Open", c_mo, line.style_dotted)
 
     array<float> prices = array.new<float>()
