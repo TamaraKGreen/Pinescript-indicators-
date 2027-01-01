@@ -137,7 +137,7 @@ For where each one's numbers come from, and which have since been corrected by t
 | [`HMM Enhanced Regime Probability.txt`](<Systems, oscillators and regime/HMM Enhanced Regime Probability.txt>) | HMM Enhanced: Regime Probability | v5 |
 | [`Inside and Outside bar stats.txt`](<Systems, oscillators and regime/Inside and Outside bar stats.txt>) | Inside bar/outside bar - stats | v5 |
 | [`Leptokurtic Directional Bias.txt`](<Systems, oscillators and regime/Leptokurtic Directional Bias.txt>) | Leptokurtic Directional Bias | v5 |
-| [`Market Health Dashboard.txt`](<Systems, oscillators and regime/Market Health Dashboard.txt>) | Market Health Dashboard | v6 |
+| [`Market Health Dashboard.txt`](<Systems, oscillators and regime/Market Health Dashboard.txt>) | Market Health Dashboard ([publishing guide](<Systems, oscillators and regime/Market Health Dashboard - publishing guide.md>)) | v6 |
 | [`MTF Bollinger Bands Trend Stop.txt`](<Systems, oscillators and regime/MTF Bollinger Bands Trend Stop.txt>) | MTF Bollinger Bands Trend Stop | v5 |
 | [`MTF HTF market analysis toolkit.txt`](<Systems, oscillators and regime/MTF HTF market analysis toolkit.txt>) | MTF market analysis toolkit | v6 |
 | [`Momentum and Squeeze.txt`](<Systems, oscillators and regime/Momentum and Squeeze.txt>) | Momentum & Squeeze ([publishing guide](<Systems, oscillators and regime/Momentum and Squeeze - publishing guide.md>)) | v6 |
