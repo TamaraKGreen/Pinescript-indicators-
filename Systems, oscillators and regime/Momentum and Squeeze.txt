@@ -63,7 +63,7 @@ tf_on4  = input.bool(true, "", group = g_C, inline = "2")
 tf_4    = input.timeframe("1D", "", group = g_C, inline = "2")
 tf_on5  = input.bool(true, "", group = g_C, inline = "3")
 tf_5    = input.timeframe("1W", "", group = g_C, inline = "3")
-tf_on6  = input.bool(true, "", group = g_C, inline = "3")
+tf_on6  = input.bool(false, "", group = g_C, inline = "3")
 tf_6    = input.timeframe("1M", "", group = g_C, inline = "3", tooltip = "The chart's own timeframe is always the first row. Timeframes below it are left out.")
 
 var g_D = "Display"
@@ -131,10 +131,12 @@ type Slot
     array<float> v
 var map<int, Slot> slots = map.new<int, Slot>()
 var float rvol = na
+var bool  rv_tod = false      // compared with the same time of day, not with the previous bars
 bool  has_vol = ta.cum(nz(volume)) > 0
 float vol_av  = ta.sma(nz(volume), rv_len)[1]
 if barstate.isconfirmed and has_vol
     float av = vol_av
+    rv_tod := false
     if timeframe.isintraday
         int key = hour * 3600 + minute * 60 + second
         if not slots.contains(key)
@@ -142,6 +144,7 @@ if barstate.isconfirmed and has_vol
         Slot s = slots.get(key)
         if s.v.size() >= 5
             av := s.v.avg()
+            rv_tod := true
         s.v.push(nz(volume))
         if s.v.size() > rv_len
             s.v.shift()
@@ -281,16 +284,16 @@ if barstate.islast
         st_row(1, "Squeeze", sq > 0 ? sq_txt(sq) + ", " + str.tostring(sq_n) + " bars" : na(off_n) ? "Off" : "Off, " + str.tostring(off_n + 1) + " bars", sq > 0 ? t_tx : t_mt, "How tight the Bollinger Bands sit inside the Keltner Channels, and for how long.")
         int r = 2
         if ms_pick == "Relative volume" or ms_all
-            st_row(r, "Rel. volume", na(rvol) ? "No volume data" : str.tostring(rvol, "0.00") + "x" + (rvol >= rv_hi ? ", high" : ""), rvol >= 1 ? t_tx : t_mt, "Last closed bar against its usual volume.")
+            st_row(r, "Rel. volume", na(rvol) ? "No volume data" : (rvol >= rv_hi ? "High, " : "") + str.tostring(rvol, "0.00") + "x " + (rv_tod ? "usual at this time" : str.tostring(rv_len) + "-bar average"), rvol >= 1 ? t_tx : t_mt, "Volume of the last closed bar against its average at the same time of day over the last " + str.tostring(rv_len) + " days, or against the previous " + str.tostring(rv_len) + " bars on daily charts and above. 1.00x is normal.")
             r += 1
         if ms_pick == "Rate of change" or ms_all
-            st_row(r, "Rate of change", str.tostring(roc, "+0.00;-0.00") + "%", dir_tc(roc), "Change over the last " + str.tostring(roc_len) + " bars.")
+            st_row(r, "Rate of change", str.tostring(roc, "+0.00;-0.00") + "% in " + str.tostring(roc_len) + " bars", dir_tc(roc), "How far price has moved from the close " + str.tostring(roc_len) + " bars ago.")
             r += 1
         if ms_pick == "Range filter" or ms_all
-            st_row(r, "Range filter", dir_txt(rfd), dir_tc(rfd))
+            st_row(r, "Range filter", dir_txt(rfd), dir_tc(rfd), "Trend after ignoring moves smaller than a smoothed average bar-to-bar change x " + str.tostring(rf_mult) + ".")
             r += 1
         if ms_pick == "VWAP" or ms_all
-            st_row(r, "VWAP (" + str.lower(anc) + ")", na(vw_d) ? "No volume data" : (vw_d >= 0 ? "Above, " : "Below, ") + str.tostring(math.abs(vw_d), "0.0") + " ATR", na(vw_d) ? t_mt : dir_tc(vw_d))
+            st_row(r, "VWAP", na(vw_d) ? "No volume data" : "Price " + str.tostring(math.abs(close - vwap), format.mintick) + (vw_d >= 0 ? " above " : " below ") + str.lower(anc) + " VWAP", na(vw_d) ? t_mt : dir_tc(vw_d), na(vw_d) ? "" : "Distance from the average price weighted by volume, counted from the start of the " + str.lower(anc) + ". Now " + str.tostring(math.abs(vw_d), "0.0") + " average bar ranges (ATR).")
             r += 1
         if sh_htf
             st_row(r, tf_name(tf_h) + " direction", dir_txt(h_dir), dir_tc(h_dir), "TMO against its signal line on the last closed bar of that timeframe.")
