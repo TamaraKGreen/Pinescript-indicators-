@@ -1,0 +1,181 @@
+// This source code is subject to the terms of the Mozilla Public License 2.0 at https://mozilla.org/MPL/2.0/
+// © notprofessorgreen
+
+//@version=6
+indicator("Session & HTF Key Levels", shorttitle = "Key Levels", overlay = true, max_lines_count = 100, max_labels_count = 100)
+
+// Previous day and week high / low, their golden pockets (0.5-0.618 of the range, as in the floor pivot analysis) and
+// the middle of each pocket, Asia / London / NY AM high / low, midnight open and the NY initial balance.
+// - Everything is drawn with lines and monospace labels; nothing is plotted.
+// - Each session shows its most recent occurrence: it updates live while the session is open, then holds until the
+//   same session starts again. Session lines start at the bar that made the high or low.
+// - Previous day / week come from the symbol's own daily and weekly bars (18:00-17:00 ET for CME futures).
+// - Use a chart of 30 minutes or less. Sessions and midnight open work up to 1 hour; the 9:30 start needs 30 or less.
+
+// ===================================================================================================================
+// Inputs
+// ===================================================================================================================
+var g_H = "Previous day / week"
+sh_pd   = input.bool(true, "Previous day high / low", group = g_H, inline = "pd")
+c_pd    = input.color(#26a69a, "", group = g_H, inline = "pd")
+sh_pw   = input.bool(true, "Previous week high / low", group = g_H, inline = "pw")
+c_pw    = input.color(#f23645, "", group = g_H, inline = "pw")
+
+var g_G = "Golden pocket"
+sh_gpd  = input.bool(true, "Previous day", group = g_G, inline = "gd")
+c_gpd   = input.color(#d4af37, "", group = g_G, inline = "gd")
+sh_gpw  = input.bool(true, "Previous week", group = g_G, inline = "gw")
+c_gpw   = input.color(#a67c00, "", group = g_G, inline = "gw")
+sh_mid  = input.bool(true, "Middle (50%) of the pocket", group = g_G)
+gp_a    = input.float(0.5, "Pocket from", minval = 0, maxval = 1, step = 0.001, group = g_G, inline = "r")
+gp_b    = input.float(0.618, "to", minval = 0, maxval = 1, step = 0.001, group = g_G, inline = "r")
+gp_dir  = input.string("Low", "Measure from the range's", options = ["Low", "High"], group = g_G,
+     tooltip = "Low: low + ratio x range, as in the floor pivot analysis. High: high - ratio x range.")
+
+var g_S = "Sessions"
+tz      = input.string("America/New_York", "Time zone", group = g_S)
+sh_as   = input.bool(true, "Asia", group = g_S, inline = "as")
+s_as    = input.session("1900-0200", "", group = g_S, inline = "as")
+c_as    = input.color(color.orange, "", group = g_S, inline = "as")
+sh_ln   = input.bool(true, "London", group = g_S, inline = "ln")
+s_ln    = input.session("0200-0800", "", group = g_S, inline = "ln")
+c_ln    = input.color(color.blue, "", group = g_S, inline = "ln")
+sh_ny   = input.bool(true, "NY AM", group = g_S, inline = "ny")
+s_ny    = input.session("0800-1200", "", group = g_S, inline = "ny")
+c_ny    = input.color(color.fuchsia, "", group = g_S, inline = "ny")
+sh_ib   = input.bool(true, "NY IB", group = g_S, inline = "ib")
+s_ib    = input.session("0930-1030", "", group = g_S, inline = "ib")
+c_ib    = input.color(color.gray, "", group = g_S, inline = "ib")
+sh_mo   = input.bool(true, "Midnight open", group = g_S, inline = "mo")
+c_mo    = input.color(#7e57c2, "", group = g_S, inline = "mo")
+
+var g_D = "Display"
+width   = input.int(1, "Line width", minval = 1, maxval = 5, group = g_D)
+ext     = input.int(10, "Extend past the last bar (bars)", minval = 1, maxval = 100, group = g_D)
+sh_lbl  = input.bool(true, "Labels", group = g_D)
+sh_px   = input.bool(false, "Show price in labels", group = g_D)
+lbl_sz  = input.string("Small", "Label size", options = ["Tiny", "Small", "Normal", "Large"], group = g_D)
+gap_pct = input.float(3, "Put labels side by side when closer than (% of previous day's range)", minval = 0, step = 0.5, group = g_D)
+
+// ===================================================================================================================
+// Levels
+// ===================================================================================================================
+type Level
+    float  price
+    int    x1
+    string name
+    color  col
+    string style
+
+// [1] with lookahead_on returns the last completed bar on both historical and live bars, without repainting
+[pdh, pdl, d_start] = request.security(syminfo.tickerid, "D", [high[1], low[1], time], lookahead = barmerge.lookahead_on)
+[pwh, pwl, w_start] = request.security(syminfo.tickerid, "W", [high[1], low[1], time], lookahead = barmerge.lookahead_on)
+
+// Price at a ratio of the previous range
+fib(float h, float l, float r) => gp_dir == "Low" ? l + (h - l) * r : h - (h - l) * r
+
+// High / low of the latest occurrence of a session and the times they were made
+session_range(string sess) =>
+    var float h  = na
+    var float l  = na
+    var int   ht = na
+    var int   lt = na
+    bool inside = not na(time(timeframe.period, sess, tz))
+    bool start  = inside and not inside[1]
+    if start or (inside and high > h)
+        h  := high
+        ht := time
+    if start or (inside and low < l)
+        l  := low
+        lt := time
+    [h, l, ht, lt]
+
+[as_h, as_l, as_ht, as_lt] = session_range(s_as)
+[ln_h, ln_l, ln_ht, ln_lt] = session_range(s_ln)
+[ny_h, ny_l, ny_ht, ny_lt] = session_range(s_ny)
+[ib_h, ib_l, ib_ht, ib_lt] = session_range(s_ib)
+
+var float mo   = na
+var int   mo_t = na
+int hr = hour(time, tz)
+if hr == 0 and nz(hr[1], -1) != 0
+    mo   := open
+    mo_t := time
+
+// ===================================================================================================================
+// Drawing
+// ===================================================================================================================
+add(array<Level> a, bool show, float price, int x1, string name, color col, string style = line.style_solid) =>
+    if show and not na(price) and not na(x1)
+        a.push(Level.new(price, x1, name, col, style))
+
+add_pocket(array<Level> a, bool show, float h, float l, int x1, string pre, color col) =>
+    add(a, show, fib(h, l, gp_a), x1, pre + " GP " + str.tostring(gp_a, "0.0##"), col)
+    add(a, show, fib(h, l, gp_b), x1, pre + " GP " + str.tostring(gp_b, "0.0##"), col)
+    add(a, show and sh_mid, fib(h, l, (gp_a + gp_b) / 2), x1, pre + " GP 50%", col, line.style_dashed)
+
+int  tf_s    = timeframe.in_seconds()
+bool sess_ok = timeframe.isintraday and tf_s <= 3600
+bool ib_ok   = timeframe.isintraday and tf_s <= 1800
+string size_ = switch lbl_sz
+    "Tiny"   => size.tiny
+    "Normal" => size.normal
+    "Large"  => size.large
+    => size.small
+
+var array<line>  lines  = array.new<line>()
+var array<label> labels = array.new<label>()
+
+if barstate.islast
+    for ln in lines
+        line.delete(ln)
+    for lb in labels
+        label.delete(lb)
+    lines.clear()
+    labels.clear()
+
+    array<Level> lv = array.new<Level>()
+    add(lv, sh_pd, pdh, d_start, "PDH", c_pd)
+    add(lv, sh_pd, pdl, d_start, "PDL", c_pd)
+    add(lv, sh_pw, pwh, w_start, "PWH", c_pw)
+    add(lv, sh_pw, pwl, w_start, "PWL", c_pw)
+    add_pocket(lv, sh_gpd, pdh, pdl, d_start, "PD", c_gpd)
+    add_pocket(lv, sh_gpw, pwh, pwl, w_start, "PW", c_gpw)
+    add(lv, sh_as and sess_ok, as_h, as_ht, "Asia H", c_as)
+    add(lv, sh_as and sess_ok, as_l, as_lt, "Asia L", c_as)
+    add(lv, sh_ln and sess_ok, ln_h, ln_ht, "London H", c_ln)
+    add(lv, sh_ln and sess_ok, ln_l, ln_lt, "London L", c_ln)
+    add(lv, sh_ny and sess_ok, ny_h, ny_ht, "NY AM H", c_ny)
+    add(lv, sh_ny and sess_ok, ny_l, ny_lt, "NY AM L", c_ny)
+    add(lv, sh_ib and ib_ok, ib_h, ib_ht, "IB H", c_ib)
+    add(lv, sh_ib and ib_ok, ib_l, ib_lt, "IB L", c_ib)
+    add(lv, sh_mo and sess_ok, mo, mo_t, "Midnight Open", c_mo, line.style_dotted)
+
+    int x2 = time + ext * tf_s * 1000
+    array<float> prices = array.new<float>()
+    for v in lv
+        prices.push(v.price)
+
+    // Low to high. A label too close to the one below it is indented past that label's text; the font is monospace,
+    // so the indent is exact.
+    float min_gap = nz(pdh - pdl) * gap_pct / 100
+    float last_px = na
+    int   indent  = 0
+    for i in prices.sort_indices()
+        Level v = lv.get(i)
+        lines.push(line.new(v.x1, v.price, x2, v.price, xloc = xloc.bar_time, color = v.col, style = v.style, width = width))
+        if sh_lbl
+            string txt = v.name + (sh_px ? " " + str.tostring(v.price, format.mintick) : "")
+            if na(last_px) or v.price - last_px > min_gap
+                indent := 0
+            labels.push(label.new(x2, v.price, str.repeat(" ", indent) + txt, xloc = xloc.bar_time,
+                 style = label.style_label_left, color = #00000000, textcolor = v.col, size = size_,
+                 textalign = text.align_left, text_font_family = font.family_monospace))
+            indent  += str.length(txt) + 2
+            last_px := v.price
+
+// Say so when the chart timeframe is too high for some of the levels
+var table note = table.new(position.bottom_right, 1, 1)
+if barstate.islast and not ib_ok
+    note.cell(0, 0, sess_ok ? "Initial balance needs a chart of 30m or less" : "Session levels need a chart of 1h or less (initial balance: 30m)",
+         text_color = color.gray, text_size = size.small, text_font_family = font.family_monospace)
